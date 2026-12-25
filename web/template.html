@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HWP·HWPX 암호 복구</title>
+<style>
+  :root{
+    --bg:#0e1020; --bg2:#141733; --panel:#181c36; --panel2:#1f2444; --line:#2d3461;
+    --txt:#eef0fb; --mut:#99a0c6; --acc:#8b7bff; --acc2:#b3a6ff; --accd:#6a5ae0;
+    --ok:#36d399; --okbg:#10291f; --warn:#ffcf5c; --warnbg:#2a230f; --err:#ff6b82; --errbg:#2a1119;
+    --lock:#8a93c4; --run:#64b5ff; --chip:#242a4d; --sh:0 12px 40px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box} html,body{margin:0}
+  body{background:
+      radial-gradient(900px 500px at 15% -10%, #2a2170 0%, transparent 55%),
+      radial-gradient(900px 500px at 100% 0%, #15305e 0%, transparent 50%), var(--bg);
+    color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+    line-height:1.55;padding:28px 14px 70px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:720px;margin:0 auto}
+  .head{display:flex;align-items:center;gap:13px;margin-bottom:6px}
+  .logo{width:44px;height:44px;border-radius:13px;flex:0 0 auto;background:linear-gradient(135deg,var(--acc),var(--accd));
+    display:grid;place-items:center;box-shadow:0 8px 22px rgba(123,108,255,.45);font-size:22px}
+  h1{font-size:21px;margin:0;letter-spacing:-.4px;font-weight:750}
+  .sub{color:var(--mut);font-size:13px;margin:3px 0 18px}
+  .card{background:linear-gradient(180deg,var(--panel),#15192f);border:1px solid var(--line);border-radius:18px;
+    padding:18px;margin-bottom:15px;box-shadow:var(--sh)}
+  .card h2{font-size:13px;color:var(--acc2);margin:0 0 12px;font-weight:700}
+  .note{font-size:12px;color:var(--mut);background:var(--chip);border:1px solid var(--line);border-radius:12px;
+    padding:11px 13px;margin-bottom:16px;display:flex;gap:9px;align-items:flex-start}
+  .note b{color:var(--acc2)}
+  #drop{border:1.6px dashed var(--line);border-radius:16px;padding:40px 18px;text-align:center;cursor:pointer;
+    transition:.16s;background:var(--panel2)}
+  #drop:hover,#drop.over{border-color:var(--acc);background:#232a52;transform:translateY(-1px)}
+  #drop .ic{font-size:34px}
+  #drop .big{font-size:16px;font-weight:700;margin-top:8px}
+  #drop .small{font-size:12px;color:var(--mut);margin-top:6px}
+  /* 진행 */
+  .barwrap{height:9px;background:var(--bg2);border-radius:999px;overflow:hidden;margin:2px 0 8px;border:1px solid var(--line)}
+  #bar{height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .15s}
+  #progText{font-size:12px;color:var(--run);min-height:16px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .proghead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+  .proghead .t{font-size:13px;color:var(--acc2);font-weight:700}
+  #stopBtn{display:none}
+  /* 파일 목록 */
+  .frow{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:11px 12px;border:1px solid var(--line);
+    border-radius:12px;background:var(--panel2);margin-bottom:8px}
+  .fname{font-size:13px;word-break:break-all;flex:1;min-width:0}
+  .fright{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .badge{font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--chip);color:var(--mut);border:1px solid var(--line);white-space:nowrap}
+  .badge.ok{background:var(--okbg);color:var(--ok);border-color:#1c6}
+  .badge.lock{color:var(--lock)} .badge.run{background:#10243a;color:var(--run);border-color:#357}
+  .badge.warn{background:var(--warnbg);color:var(--warn);border-color:#6a5}
+  .badge.err{background:var(--errbg);color:var(--err);border-color:#a44}
+  /* 발견 암호 */
+  #foundBox{display:none;border:1px solid #1c6a4a;border-radius:16px;padding:16px;
+    background:linear-gradient(180deg,#113023,#0e2a1e);margin-bottom:15px;box-shadow:var(--sh)}
+  #foundBox .lbl{font-size:12px;color:#8fe;margin-bottom:8px}
+  #foundList{display:flex;flex-wrap:wrap;gap:8px}
+  .pwchip{display:flex;align-items:center;gap:8px;background:#0e2a1e;border:1px solid #1c6a4a;border-radius:10px;padding:6px 8px 6px 12px}
+  .pwtext{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;font-weight:800;color:var(--ok);word-break:break-all}
+  #foundBox .hint{margin-top:10px}
+  /* 수동 입력(선택) */
+  #manualWrap{display:none}
+  label{display:block;font-size:12px;color:var(--mut);margin:0 0 6px;font-weight:600}
+  input[type=text],input[type=password],textarea{width:100%;background:var(--bg2);border:1px solid var(--line);border-radius:11px;color:var(--txt);
+    padding:12px;font-size:14px;font-family:inherit}
+  textarea{min-height:68px;resize:vertical}
+  input[type=file]{padding:9px;font-size:12px;color:var(--mut);width:100%}
+  input:focus,textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px rgba(123,108,255,.18)}
+  button{background:linear-gradient(180deg,var(--acc),var(--accd));color:#fff;border:0;border-radius:11px;padding:12px 17px;
+    font-size:14px;font-weight:750;cursor:pointer;transition:.13s}
+  button:hover:not(:disabled){filter:brightness(1.09);transform:translateY(-1px)}
+  button:disabled{opacity:.4;cursor:default}
+  button.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--txt)}
+  button.mini{padding:6px 11px;font-size:12px;border-radius:9px}
+  button.block{width:100%}
+  .hint{font-size:11px;color:var(--mut);line-height:1.65}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .status{margin-top:4px;font-size:13px;padding:11px 13px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);min-height:20px;word-break:break-all}
+  .status.ok{border-color:#1c6;color:var(--ok)} .status.err{border-color:#a44;color:var(--err)}
+  .foot{font-size:11px;color:var(--mut);text-align:center;margin-top:24px;line-height:1.8}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="logo">🔐</div>
+    <div>
+      <h1>HWP · HWPX 문서 암호 복구</h1>
+      <div class="sub">HWP·HWPX 파일만 올리면 자동으로 암호를 찾아 해제합니다</div>
+    </div>
+  </div>
+
+  <div class="note">
+    <span>🛡️</span>
+    <span><b>로컬 전용</b> · 파일과 암호는 이 기기 안에서만 처리되고 어디에도 전송되지 않습니다. 본인 권한 문서에만 사용하세요.</span>
+  </div>
+
+  <div class="card">
+    <div id="drop">
+      <div class="ic">📄</div>
+      <div class="big">HWP · HWPX 파일 올리기</div>
+      <div class="small">끌어다 놓거나 눌러서 선택 · 여러 개 가능 · 올리면 바로 자동 해제가 시작됩니다</div>
+    </div>
+    <input id="fileInput" type="file" accept=".hwp,.hwpx" multiple style="display:none">
+  </div>
+
+  <div class="card" id="hintWrap">
+    <h2>후보 단어(힌트) — 선택사항</h2>
+    <label>힌트가 있으면 <b>먼저 입력</b>하세요(선택) — 이름·부서·사업명·영문이니셜·날짜 등, 쉼표·줄바꿈으로 여러 개. 한글은 두벌식 영문으로 자동 변환합니다(예: 전발→wjsqkf). <b>비워 두면 그냥 자동 탐색</b>합니다.</label>
+    <textarea id="words" placeholder="예: 홍길동, hong, 인사과, 징계, 2024, 0821"></textarea>
+    <div class="row" style="margin-top:8px">
+      <input id="wordsFile" type="file" accept=".txt" style="flex:1">
+      <button id="wordsBtn" style="flex:0 0 auto">힌트 반영해 다시 찾기</button>
+    </div>
+    <div class="hint" style="margin:8px 0 2px">힌트를 먼저 넣고 파일을 올리면, 그 힌트에 <b>연도·생년월일·숫자·특수문자·한글+숫자+특수(자리3종)</b> 등 자주 쓰는 패턴을 붙여 <b>먼저</b> 집중 탐색합니다(긴 복잡 암호에 가장 효과적). 비워 두면 한글 상용어 사전·숫자·영문 자동 탐색만 돕니다. 모두 GPU 없이 CPU만 사용합니다.</div>
+  </div>
+
+  <div class="card" id="fileListWrap" style="display:none">
+    <div class="proghead">
+      <span class="t">진행 상황</span>
+      <button id="stopBtn" class="ghost mini">중지</button>
+    </div>
+    <div class="barwrap"><div id="bar"></div></div>
+    <div id="progText"></div>
+    <div id="fileList" style="margin-top:12px"></div>
+    <button id="dlAllBtn" class="block" style="margin-top:6px;display:none" disabled>복호화 파일 다운로드</button>
+  </div>
+
+  <div id="foundBox">
+    <div class="lbl">✅ 찾은 암호</div>
+    <div id="foundList"></div>
+    <div class="hint">같은 시기·같은 업무 과정의 다른 문서를 함께 올리면 이 암호로 자동으로 열립니다.</div>
+  </div>
+
+  <div class="card" id="manualWrap">
+    <label>아는 암호가 있으면 입력 — 열리는 파일을 모두 해제</label>
+    <input id="pw" type="password" placeholder="암호 입력" autocomplete="off">
+    <button id="manualBtn" class="block ghost" style="margin-top:10px">암호 적용</button>
+  </div>
+
+  <div id="status" class="status"></div>
+
+  <div class="foot">
+    HWPX(ODF, AES-256) · PC .hwp(EncryptVersion 4, junorouse/AES) · 모바일 .hwp(DES) 지원 · 라이브러리 내장(오프라인)<br>
+    길고 복잡한 암호는 자동 탐색으로 못 찾을 수 있습니다 · 본인 권한 문서에만 사용
+  </div>
+</div>
+<!--LIBS-->
+<!--APP-->
+</body>
+</html>

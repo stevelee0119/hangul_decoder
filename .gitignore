@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+node_modules/
+*.o
+*.so
+# 테스트 문서·복호 결과(샘플 문서는 저장소에 올리지 않음)
+*.hwp
+*.hwpx
+*.zip
+web/bench_ve.json
+web/index_selftest.html
