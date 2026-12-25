@@ -1,0 +1,37 @@
+MIT License
+
+Copyright (c) 2026 stevelee0119
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+ADDITIONAL NOTICE — AUTHORIZED USE ONLY / 본인 권한 문서 전용
+
+This software is intended solely for recovering lost passwords of documents
+that the user owns or is otherwise authorized to access. Using it on documents
+belonging to others, or on documents the user has no right to access, is
+prohibited. The user bears sole responsibility for ensuring they have the legal
+right to recover any document's password, and for all consequences of use. All
+processing is performed locally; no file or password is transmitted externally.
+
+본 소프트웨어는 사용자 본인이 소유하거나 접근 권한을 가진 문서의 분실 암호
+복구만을 목적으로 한다. 타인의 문서 또는 접근 권한이 없는 문서에 대한 사용은
+금지된다. 대상 문서에 대한 정당한 권한의 확인 및 사용에 따른 모든 책임은
+사용자에게 있다. 모든 처리는 로컬에서 수행되며 파일·암호는 외부로 전송되지 않는다.

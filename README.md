@@ -11,6 +11,12 @@
 
 알고리즘 상세는 [`ALGORITHM.md`](./ALGORITHM.md) 참조.
 
+> ⚠️ **법적 고지 — 본인 권한 문서 전용.** 이 도구는 **사용자 본인이 소유하거나
+> 복구 권한을 가진 문서의 분실 암호 복구**만을 목적으로 한다. 타인의 문서나
+> 접근 권한이 없는 문서에 사용하는 것은 금지되며, 그로 인한 법적 책임은 전적으로
+> 사용자에게 있다. 모든 처리는 로컬(사용자 기기)에서만 이뤄지며 파일·암호는
+> 외부로 전송되지 않는다. 라이선스 및 면책은 [`LICENSE`](./LICENSE) 참조.
+
 ---
 
 ## 1. 데스크톱 앱 (설치형, 풀 성능 — 권장)
@@ -46,7 +52,11 @@ pyinstaller --onefile --windowed --add-binary "native/libjuno.so:native" \
 
 - .hwp / .hwpx 자동 판별, 찾은 암호 표시, 같은 암호로 다른 파일 일괄 해제.
 - 후보 단어(이름·부서·사업명·날짜 등)를 넣으면 패턴을 붙여 집중 탐색.
-- "복호화 파일 다운로드" 로 암호 제거 사본 저장.
+- **메타데이터 자동 힌트**: 파일명과 OLE SummaryInformation(작성자·제목·연도)에서
+  토큰을 자동 추출해 힌트칸에 병합한다(기존 입력 보존). 3음절 이름은 성 제외 이름
+  (`홍길동`→`길동`), 부서·기관명은 2글자 약어(`기획재정부`→`기재`, `정보통신과`→`정통`)도
+  함께 생성한다.
+- **복호화 파일 다운로드**로 암호 제거 사본 저장.
 
 ## 3. CLI (`hwp_recover.py`)
 
@@ -80,6 +90,8 @@ python hwp_recover.py secret.hwp --auto --out recovered.hwp
 **속도 가속**:
 - 웹: junorouse를 **WebAssembly**(소프트웨어 AES-128+SHA1, `web/wasm/juno_wasm.c` → `juno.wasm`, base64 내장)로
   대량 선별하고 통과분만 JS로 확정 → 순수 JS(aes-js) 대비 약 10배. WASM 미지원 시 자동으로 JS 폴백.
+- 웹 **멀티코어(Web Worker 풀)**: 코어 수(최대 8)만큼 워커가 WASM 선별+확정을 병렬 수행하고
+  정답만 메인에 반환 → 코어 수에 거의 비례해 가속(2코어 실측 1.84×, 효율 ~92%). Worker 미지원·실패 시 단일스레드 폴백.
 - 공통 선별 최적화: 1-bit CFB 필터가 복호화 첫 바이트만 쓰므로, 첫 블록으로 대다수를 조기 탈락시키고
   통과분만 전체 복호 → C(AES-NI) 약 72k/s.
 
@@ -110,11 +122,22 @@ cd native && gcc -O3 -march=native -maes -shared -fPIC -o libjuno.so juno.c
 hwp_recover_gui.py 데스크톱 GUI 앱(설치형, 풀 성능)
 hwp_recover.py     통합 크래커(HWPX/PC hwp/모바일 hwp) + 복호화 사본 생성
 ole_writer.py      OLE2/CFB 작성기(.hwp 재작성용)
+ko_dict.txt        한글 상용어 사전(빈도순 약 18,000, 군 용어 우선)
+ko_mil.txt         군 용어 사전(계급·제대·병과 등)
 native/juno.c      junorouse 1비트 CFB C+AES-NI 가속
-web/index.html     브라우저 도구(빌드 결과, 라이브러리 내장)
+web/index.html     브라우저 도구(빌드 결과, 모든 라이브러리·사전·WASM 내장)
+web/template.html  index.html 빌드용 템플릿
 web/hwp_ole.js     OLE2 읽기/쓰기(JS)
 web/hwp_crypto.js  junorouse + 모바일 DES(JS)
-web/app.js         UI 로직
+web/app.js         UI·탐색·힌트·워커풀 로직
+web/ko_dict.js     한글 사전(JS 내장용)
+web/juno_wasm.js   WASM 로더(모듈 캐시·스캐너)
+web/worker_logic.js Web Worker 본체(선별+pako 확정)
+web/worker_src.js  pako+워커본체 결합 소스(빌드 산출, index.html 내장)
+web/node_worker.js Node worker_threads 벤치/검증용(브라우저와 동일 로직)
+web/wasm/juno_wasm.c junorouse WASM 소스(AES-128+SHA1)
+web/wasm/juno.wasm   빌드된 WASM, juno.wasm.b64 는 base64
+scripts/mob_*.py   모바일 .hwp(DES) 역설계 분석 스크립트
 ALGORITHM.md       암호화 방식 명세(역설계 결과 포함)
 ```
 
@@ -145,7 +168,7 @@ ALGORITHM.md       암호화 방식 명세(역설계 결과 포함)
 
 적용(자동모드 순서):
 1) 고확률: 상위 유출 암호 + 키보드 워크(1q2w3e4r 등) + 반복/연속 숫자(1111111 등)
-2) 한글 상용어(엄선) → 한글 상용어 사전(12,085, 군사 용어 우선) 두벌식 변환 + 경량 접미
+2) 한글 상용어(엄선) → 한글 상용어 사전(약 18,000, 군사 용어 우선) 두벌식 변환 + 경량 접미
 3) 날짜·생년월일 → 숫자 1~6자리 → 숫자+특수문자 → 영문/영문+숫자 무차별
 구조적으로 "단어+숫자", "단어+숫자+특수"(문자-숫자-특수 청크)를 우선 생성한다.
 
@@ -177,3 +200,13 @@ ALGORITHM.md       암호화 방식 명세(역설계 결과 포함)
 **실무 결론(근거 기반):** ① 상위 유출·키보드워크·반복숫자 → ② 두벌식 한글 사전(18k,
 빈도순, 군사 용어 우선) → ③ 단어+숫자(+특수) 구조 → ④ 날짜·숫자·숫자+특수·무차별 순.
 특정 대상(이름·부대·사업명)은 힌트 입력이 가장 강력하다.
+
+---
+
+## 7. 라이선스
+
+MIT License — 자세한 조건과 면책은 [`LICENSE`](./LICENSE) 참조.
+
+**사용 범위 제한:** 본 소프트웨어는 사용자 본인이 소유하거나 복구 권한을 가진
+문서의 분실 암호 복구에만 사용해야 한다. 권한 없는 문서에 대한 사용은 금지되며,
+그에 따른 모든 법적 책임은 사용자에게 있다(§법적 고지 참조).
