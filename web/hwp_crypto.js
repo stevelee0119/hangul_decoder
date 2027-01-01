@@ -199,7 +199,7 @@
         out.push([path, b]);
       } else out.push([path, data]);
     }
-    return Ole.writeOle(out);
+    return Ole.writeOle(out, streams.times); // 저장소 시각 보존
   }
 
   // WASM 선별 통과분 확정: DocInfo 는 dec 로 headOk 선게이트 → 전체 레코드 워크

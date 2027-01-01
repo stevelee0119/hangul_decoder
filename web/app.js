@@ -117,6 +117,18 @@
     }
     return out;
   }
+  // 로그온명·문서 날짜 전용 소량 후보 (파이썬 gen_doc_meta 와 동일 구성)
+  function docMetaCandidates(users, dates) {
+    const out = new Set(), B = baseWords(users, true), F = [...new Set(dates.flatMap((d) => [d, d.slice(2), d.slice(4), d.slice(0, 4)]))];
+    for (const b of B) for (const s of PLIGHT.concat(SPEC_COMBOS)) out.add(b + s);
+    for (const f of F) for (const s of [""].concat(SPEC_SINGLE)) out.add(f + s);
+    for (const b of B) for (const f of F) { out.add(b + f); for (const s of SPEC_SINGLE) out.add(b + f + s); out.add(f + b); }
+    return [...out];
+  }
+  function docMetaPhases(rec) {
+    const c = rec.hwp ? docMetaCandidates(rec.hwp.meta.users, rec.hwp.meta.dates) : [];
+    return c.length ? [{ label: "문서 정보(로그온명·생성/수정일)", g: () => genList(c), n: c.length }] : [];
+  }
   function* pSpec(B) { for (const b of B) for (const s of SPEC_COMBOS) yield b + s; }
   // 한글+숫자+특수 혼합: 1~4자리 숫자, 자리 순서 3종(우선순위: KNS→SKN→NKS)
   const KO_MIX_ORDERS = [["K","N","S"],["S","K","N"],["N","K","S"]];
@@ -233,10 +245,11 @@
             const det = HwpCrypto.detect(streams);
             if (!det || !det.scheme) { rec.status = (det && det.reason) ? det.reason : "암호없음"; renderList(); continue; }
             rec.kind = "hwp";
-            rec.hwp = { scheme: det.scheme, streams: streams, ve: HwpCrypto.buildVerify(streams) };
+            rec.hwp = { scheme: det.scheme, streams: streams, ve: HwpCrypto.buildVerify(streams), meta: HwpOle.docMeta(streams) };
             rec.status = "잠김";
             for (const h of fileHints(name)) autoHints.add(h);
             for (const h of summaryHints(streams)) autoHints.add(h);
+            for (const h of rec.hwp.meta.users) autoHints.add(h);
             for (const pw of foundPws) { if (HwpCrypto.verify(pw, rec.hwp.ve)) { rec.status = "해제됨"; rec.pw = pw; break; } }
             renderList(); continue;
           } catch (e) { rec.status = "오류(.hwp)"; renderList(); continue; }
@@ -306,6 +319,7 @@
     try {
       let s = null; for (const [p, d] of streams) if (/HwpSummaryInformation/.test(p)) { s = d; break; }
       if (!s) return [];
+      s = HwpOle.summaryText(s);
       const out = new Set();
       const addTok = (t) => { if (t.length >= 2) out.add(t); if (t.length === 3 && /^[가-힣]{3}$/.test(t)) out.add(t.slice(1)); for (const a of orgAbbrevs(t)) out.add(a); }; // 3음절 성 제외 이름 + 기관 2글자 약어
       // UTF-16LE 한글/ASCII 런 (길이>=2)
@@ -333,7 +347,7 @@
         const t = files.find((r) => isLockable(r) && r.status === "잠김"); if (!t) break;
         // 힌트(후보 단어)가 있으면 그 패턴을 먼저, 없으면 자동 탐색만 — 둘 다 CPU만 사용
         const hw = hintWords();
-        const phases = (hw.length ? patternPhases(hw, "") : []).concat(autoPhases());
+        const phases = docMetaPhases(t).concat(hw.length ? patternPhases(hw, "") : [], autoPhases());
         const pw = await crackPhases(t, phases);
         if (stopFlag) break;
         if (pw) { foundPws.push(pw); showFound(pw); const u = await applyPassword(pw); toast("'" + t.name + "' 암호 발견 → 같은 암호로 " + u + "개 해제됨.", "ok"); }

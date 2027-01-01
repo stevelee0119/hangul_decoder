@@ -31,6 +31,7 @@ class _Entry:
         self.start = ENDOFCHAIN
         self.size = 0
         self.idx = -1
+        self.times = (0, 0)  # (생성, 수정) FILETIME — storage/root 전용
 
 
 def _build_tree(entries):
@@ -51,9 +52,12 @@ def _build_tree(entries):
     return build(0, len(entries) - 1)
 
 
-def write_ole(streams, out_path, root_clsid=b"\x00" * 16):
-    """streams: [(path, bytes)] (path 는 '/' 구분). out_path 에 OLE 파일 작성."""
+def write_ole(streams, out_path, root_clsid=b"\x00" * 16, storage_times=None):
+    """streams: [(path, bytes)] (path 는 '/' 구분). out_path 에 OLE 파일 작성.
+    storage_times: {저장소 경로: (생성, 수정) FILETIME 정수}. 루트는 ''. 없으면 0."""
+    storage_times = storage_times or {}
     root = _Entry("Root Entry", 5)
+    root.times = storage_times.get("", (0, 0))
     # 경로로 storage 트리 구성
     nodes = {(): root}
 
@@ -63,6 +67,7 @@ def write_ole(streams, out_path, root_clsid=b"\x00" * 16):
             return nodes[key]
         parent = get_storage(parts[:-1])
         st = _Entry(parts[-1], 1)
+        st.times = storage_times.get("/".join(parts), (0, 0))
         parent.children.append(st)
         nodes[key] = st
         return st
@@ -225,7 +230,7 @@ def write_ole(streams, out_path, root_clsid=b"\x00" * 16):
             nm_field, nmlen, e.etype, color,
             e.left, e.right, e.child,
             root_clsid if e.etype == 5 else b"\x00" * 16,
-            0, 0, 0,
+            0, e.times[0], e.times[1],
             e.start if e.start is not None else ENDOFCHAIN,
             e.size,
         )

@@ -48,6 +48,9 @@
     function readSmall(start, size) { if (size === 0) return new Uint8Array(0); const o = new Uint8Array(Math.ceil(size / MINI) * MINI); let s = start >>> 0, p = 0, g = 0; while (s !== ENDOFCHAIN && s !== FREESECT && g++ < miniFat.length + 4) { o.set(miniStream.subarray(s * MINI, s * MINI + MINI), p); p += MINI; s = miniFat[s] >>> 0; } return o.subarray(0, size); }
     // walk tree to build paths (방문 가드로 사이클/깨진 포인터 방지)
     const streams = [];
+    // 저장소별 생성·수정 시각(FILETIME 16바이트 원본). 키는 경로, 루트는 ''
+    const times = {};
+    const timesOf = (idx) => dirBytes.slice(idx * 128 + 100, idx * 128 + 116);
     const seen = new Set();
     function walk(idx, prefix) {
       if (idx === NOSTREAM || idx >= entries.length || idx === 0 || seen.has(idx)) return;
@@ -56,10 +59,11 @@
       if (e.type !== 1 && e.type !== 2) return;
       walk(e.left, prefix);
       if (e.type === 2) { const data = e.size >= miniCutoff ? readBig(e.start, e.size) : readSmall(e.start, e.size); streams.push([prefix + e.name, data]); }
-      else if (e.type === 1) { walk(e.child, prefix + e.name + "/"); }
+      else if (e.type === 1) { times[prefix + e.name] = timesOf(idx); walk(e.child, prefix + e.name + "/"); }
       walk(e.right, prefix);
     }
-    if (root) walk(root.child, "");
+    if (root) { times[""] = timesOf(0); walk(root.child, ""); }
+    streams.times = times;
     return streams; // [[path, Uint8Array]]
   }
 
@@ -67,10 +71,12 @@
   function cfbKey(name) { const u = name.toUpperCase(); const a = []; for (let i = 0; i < u.length; i++) a.push(u.charCodeAt(i)); return { len: u.length, a }; }
   function cmpKey(x, y) { if (x.len !== y.len) return x.len - y.len; for (let i = 0; i < x.len; i++) { if (x.a[i] !== y.a[i]) return x.a[i] - y.a[i]; } return 0; }
 
-  function writeOle(streams) {
+  // times: readOle 결과의 times(저장소 시각). 생략하면 0.
+  function writeOle(streams, times) {
     const root = { name: "Root Entry", type: 5, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0, data: null };
+    times = times || {}; root.times = times[""];
     const nodes = new Map(); nodes.set("", root);
-    function getStorage(parts) { const key = parts.join("/"); if (nodes.has(key)) return nodes.get(key); const parent = getStorage(parts.slice(0, -1)); const st = { name: parts[parts.length - 1], type: 1, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0 }; parent.children.push(st); nodes.set(key, st); return st; }
+    function getStorage(parts) { const key = parts.join("/"); if (nodes.has(key)) return nodes.get(key); const parent = getStorage(parts.slice(0, -1)); const st = { name: parts[parts.length - 1], type: 1, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0, times: times[key] }; parent.children.push(st); nodes.set(key, st); return st; }
     for (const [path, data] of streams) { const parts = path.split("/"); const parent = parts.length > 1 ? getStorage(parts.slice(0, -1)) : root; parent.children.push({ name: parts[parts.length - 1], type: 2, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: data.length, data }); }
     const all = [root]; root.idx = 0;
     (function collect(st) { for (const c of st.children) { c.idx = all.length; all.push(c); } for (const c of st.children) if (c.type === 1) collect(c); })(root);
@@ -121,6 +127,7 @@
       ddv.setUint16(b + 64, (Math.min(nm.length, 31) + 1) * 2, true);
       dirBytes[b + 66] = e.type; dirBytes[b + 67] = 1; // black
       ddv.setUint32(b + 68, e.left >>> 0, true); ddv.setUint32(b + 72, e.right >>> 0, true); ddv.setUint32(b + 76, e.child >>> 0, true);
+      if (e.times) dirBytes.set(e.times, b + 100);
       ddv.setUint32(b + 116, (e.start === undefined ? ENDOFCHAIN : e.start) >>> 0, true);
       ddv.setUint32(b + 120, e.size >>> 0, true);
     });
@@ -152,7 +159,53 @@
   function padTo(u, mult) { const r = u.length % mult; if (r === 0) return u; const o = new Uint8Array(u.length + mult - r); o.set(u); return o; }
   function u32arrToBytes(arr, padMult) { let len = arr.length * 4; if (padMult) len = Math.ceil(len / padMult) * padMult; const o = new Uint8Array(len).fill(padMult ? 0xFF : 0); const dv = new DataView(o.buffer); for (let i = 0; i < arr.length; i++) dv.setUint32(i * 4, arr[i] >>> 0, true); return o; }
 
-  const api = { readOle, writeOle };
+  // ---------------- 암호 없이 읽는 문서 정보 (파이썬 _doc_meta 와 동일 규칙) ----------------
+  const GENERIC_USERS = new Set(["user", "users", "admin", "administrator", "owner", "guest", "public", "default", "pc", "사용자"]);
+  const TEMPLATE_DATES = new Set(["20000927", "20041109", "20041110"]); // 서식 파일의 고정 생성일
+  function linkDocUsers(d) { // _LinkDoc 미리보기 임시파일 경로의 윈도우 로그온명
+    let text = ""; for (let i = 0; i + 1 < d.length; i += 2) text += String.fromCharCode(d[i] | (d[i + 1] << 8));
+    const out = new Set();
+    for (const m of text.matchAll(/\\(?:Users|Documents and Settings|DOCUME~\d)\\([^\\/:*?"<>|\x00-\x1f]{1,64})\\/gi)) {
+      const name = m[1].replace(/~\d+$/, "").trim();
+      if (GENERIC_USERS.has(name.toLowerCase())) continue;
+      for (const t of (/\s/.test(name) ? [] : [name]).concat(name.split(/[\s._\-]+/))) { out.add(t); if (/^[가-힣]{3}$/.test(t)) out.add(t.slice(1)); }
+    }
+    return [...out].filter((t) => t.length >= 2 && !GENERIC_USERS.has(t.toLowerCase()));
+  }
+  function summaryProps(d) { // [MS-OLEPS] 속성 집합 → {속성ID: ms(FILETIME) 또는 UTF-16LE 바이트}
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength), props = {};
+    try {
+      const sec = dv.getUint32(44, true), count = Math.min(dv.getUint32(sec + 4, true), 64);
+      for (let i = 0; i < count; i++) {
+        const pid = dv.getUint32(sec + 8 + i * 8, true), at = sec + dv.getUint32(sec + 12 + i * 8, true);
+        const type = dv.getUint32(at, true), low = dv.getUint32(at + 4, true);
+        if (type === 0x40) props[pid] = (dv.getUint32(at + 8, true) * 4294967296 + low) / 1e4 - 11644473600000;
+        else if (type === 0x1F) props[pid] = d.subarray(at + 8, at + 8 + 2 * low);
+      }
+    } catch (e) { if (!(e instanceof RangeError)) throw e; } // 잘린 속성 집합: 읽은 데까지만 사용
+    return props;
+  }
+  function summaryText(d) { // 힌트용 문자열(제목·주제·지은이·키워드·설명·마지막 저장한 사람)만. 해석 실패 시 전체
+    const props = summaryProps(d), texts = [2, 3, 4, 5, 6, 8].map((p) => props[p]).filter((v) => v instanceof Uint8Array);
+    return texts.length ? concat(texts.flatMap((t) => [t, new Uint8Array(2)])) : d;
+  }
+  function summaryDates(d) { // 수정일(13)·생성일(12) → 한국시간 YYYYMMDD
+    const props = summaryProps(d), found = {};
+    for (const pid of [13, 12]) {
+      if (typeof props[pid] !== "number") continue;
+      const day = new Date(props[pid] + 9 * 3600000), y = day.getUTCFullYear();
+      if (y >= 1990 && y <= 2100) found[pid] = day.toISOString().slice(0, 10).replace(/-/g, "");
+    }
+    if (TEMPLATE_DATES.has(found[12])) delete found[12];
+    return [...new Set([found[13], found[12]].filter(Boolean))];
+  }
+  function docMeta(streams) {
+    const get = (name) => { for (const [p, d] of streams) if (p === name) return d; return null; };
+    const link = get("DocOptions/_LinkDoc"), sum = get("\x05HwpSummaryInformation");
+    return { users: link ? linkDocUsers(link) : [], dates: sum ? summaryDates(sum) : [] };
+  }
+
+  const api = { readOle, writeOle, docMeta, summaryText };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HwpOle = api;
 })(typeof window !== "undefined" ? window : globalThis);

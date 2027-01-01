@@ -7682,6 +7682,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function readSmall(start, size) { if (size === 0) return new Uint8Array(0); const o = new Uint8Array(Math.ceil(size / MINI) * MINI); let s = start >>> 0, p = 0, g = 0; while (s !== ENDOFCHAIN && s !== FREESECT && g++ < miniFat.length + 4) { o.set(miniStream.subarray(s * MINI, s * MINI + MINI), p); p += MINI; s = miniFat[s] >>> 0; } return o.subarray(0, size); }
     // walk tree to build paths (방문 가드로 사이클/깨진 포인터 방지)
     const streams = [];
+    // 저장소별 생성·수정 시각(FILETIME 16바이트 원본). 키는 경로, 루트는 ''
+    const times = {};
+    const timesOf = (idx) => dirBytes.slice(idx * 128 + 100, idx * 128 + 116);
     const seen = new Set();
     function walk(idx, prefix) {
       if (idx === NOSTREAM || idx >= entries.length || idx === 0 || seen.has(idx)) return;
@@ -7690,10 +7693,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (e.type !== 1 && e.type !== 2) return;
       walk(e.left, prefix);
       if (e.type === 2) { const data = e.size >= miniCutoff ? readBig(e.start, e.size) : readSmall(e.start, e.size); streams.push([prefix + e.name, data]); }
-      else if (e.type === 1) { walk(e.child, prefix + e.name + "/"); }
+      else if (e.type === 1) { times[prefix + e.name] = timesOf(idx); walk(e.child, prefix + e.name + "/"); }
       walk(e.right, prefix);
     }
-    if (root) walk(root.child, "");
+    if (root) { times[""] = timesOf(0); walk(root.child, ""); }
+    streams.times = times;
     return streams; // [[path, Uint8Array]]
   }
 
@@ -7701,10 +7705,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   function cfbKey(name) { const u = name.toUpperCase(); const a = []; for (let i = 0; i < u.length; i++) a.push(u.charCodeAt(i)); return { len: u.length, a }; }
   function cmpKey(x, y) { if (x.len !== y.len) return x.len - y.len; for (let i = 0; i < x.len; i++) { if (x.a[i] !== y.a[i]) return x.a[i] - y.a[i]; } return 0; }
 
-  function writeOle(streams) {
+  // times: readOle 결과의 times(저장소 시각). 생략하면 0.
+  function writeOle(streams, times) {
     const root = { name: "Root Entry", type: 5, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0, data: null };
+    times = times || {}; root.times = times[""];
     const nodes = new Map(); nodes.set("", root);
-    function getStorage(parts) { const key = parts.join("/"); if (nodes.has(key)) return nodes.get(key); const parent = getStorage(parts.slice(0, -1)); const st = { name: parts[parts.length - 1], type: 1, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0 }; parent.children.push(st); nodes.set(key, st); return st; }
+    function getStorage(parts) { const key = parts.join("/"); if (nodes.has(key)) return nodes.get(key); const parent = getStorage(parts.slice(0, -1)); const st = { name: parts[parts.length - 1], type: 1, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: 0, times: times[key] }; parent.children.push(st); nodes.set(key, st); return st; }
     for (const [path, data] of streams) { const parts = path.split("/"); const parent = parts.length > 1 ? getStorage(parts.slice(0, -1)) : root; parent.children.push({ name: parts[parts.length - 1], type: 2, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, start: ENDOFCHAIN, size: data.length, data }); }
     const all = [root]; root.idx = 0;
     (function collect(st) { for (const c of st.children) { c.idx = all.length; all.push(c); } for (const c of st.children) if (c.type === 1) collect(c); })(root);
@@ -7755,6 +7761,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       ddv.setUint16(b + 64, (Math.min(nm.length, 31) + 1) * 2, true);
       dirBytes[b + 66] = e.type; dirBytes[b + 67] = 1; // black
       ddv.setUint32(b + 68, e.left >>> 0, true); ddv.setUint32(b + 72, e.right >>> 0, true); ddv.setUint32(b + 76, e.child >>> 0, true);
+      if (e.times) dirBytes.set(e.times, b + 100);
       ddv.setUint32(b + 116, (e.start === undefined ? ENDOFCHAIN : e.start) >>> 0, true);
       ddv.setUint32(b + 120, e.size >>> 0, true);
     });
@@ -7786,7 +7793,53 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   function padTo(u, mult) { const r = u.length % mult; if (r === 0) return u; const o = new Uint8Array(u.length + mult - r); o.set(u); return o; }
   function u32arrToBytes(arr, padMult) { let len = arr.length * 4; if (padMult) len = Math.ceil(len / padMult) * padMult; const o = new Uint8Array(len).fill(padMult ? 0xFF : 0); const dv = new DataView(o.buffer); for (let i = 0; i < arr.length; i++) dv.setUint32(i * 4, arr[i] >>> 0, true); return o; }
 
-  const api = { readOle, writeOle };
+  // ---------------- 암호 없이 읽는 문서 정보 (파이썬 _doc_meta 와 동일 규칙) ----------------
+  const GENERIC_USERS = new Set(["user", "users", "admin", "administrator", "owner", "guest", "public", "default", "pc", "사용자"]);
+  const TEMPLATE_DATES = new Set(["20000927", "20041109", "20041110"]); // 서식 파일의 고정 생성일
+  function linkDocUsers(d) { // _LinkDoc 미리보기 임시파일 경로의 윈도우 로그온명
+    let text = ""; for (let i = 0; i + 1 < d.length; i += 2) text += String.fromCharCode(d[i] | (d[i + 1] << 8));
+    const out = new Set();
+    for (const m of text.matchAll(/\\(?:Users|Documents and Settings|DOCUME~\d)\\([^\\/:*?"<>|\x00-\x1f]{1,64})\\/gi)) {
+      const name = m[1].replace(/~\d+$/, "").trim();
+      if (GENERIC_USERS.has(name.toLowerCase())) continue;
+      for (const t of (/\s/.test(name) ? [] : [name]).concat(name.split(/[\s._\-]+/))) { out.add(t); if (/^[가-힣]{3}$/.test(t)) out.add(t.slice(1)); }
+    }
+    return [...out].filter((t) => t.length >= 2 && !GENERIC_USERS.has(t.toLowerCase()));
+  }
+  function summaryProps(d) { // [MS-OLEPS] 속성 집합 → {속성ID: ms(FILETIME) 또는 UTF-16LE 바이트}
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength), props = {};
+    try {
+      const sec = dv.getUint32(44, true), count = Math.min(dv.getUint32(sec + 4, true), 64);
+      for (let i = 0; i < count; i++) {
+        const pid = dv.getUint32(sec + 8 + i * 8, true), at = sec + dv.getUint32(sec + 12 + i * 8, true);
+        const type = dv.getUint32(at, true), low = dv.getUint32(at + 4, true);
+        if (type === 0x40) props[pid] = (dv.getUint32(at + 8, true) * 4294967296 + low) / 1e4 - 11644473600000;
+        else if (type === 0x1F) props[pid] = d.subarray(at + 8, at + 8 + 2 * low);
+      }
+    } catch (e) { if (!(e instanceof RangeError)) throw e; } // 잘린 속성 집합: 읽은 데까지만 사용
+    return props;
+  }
+  function summaryText(d) { // 힌트용 문자열(제목·주제·지은이·키워드·설명·마지막 저장한 사람)만. 해석 실패 시 전체
+    const props = summaryProps(d), texts = [2, 3, 4, 5, 6, 8].map((p) => props[p]).filter((v) => v instanceof Uint8Array);
+    return texts.length ? concat(texts.flatMap((t) => [t, new Uint8Array(2)])) : d;
+  }
+  function summaryDates(d) { // 수정일(13)·생성일(12) → 한국시간 YYYYMMDD
+    const props = summaryProps(d), found = {};
+    for (const pid of [13, 12]) {
+      if (typeof props[pid] !== "number") continue;
+      const day = new Date(props[pid] + 9 * 3600000), y = day.getUTCFullYear();
+      if (y >= 1990 && y <= 2100) found[pid] = day.toISOString().slice(0, 10).replace(/-/g, "");
+    }
+    if (TEMPLATE_DATES.has(found[12])) delete found[12];
+    return [...new Set([found[13], found[12]].filter(Boolean))];
+  }
+  function docMeta(streams) {
+    const get = (name) => { for (const [p, d] of streams) if (p === name) return d; return null; };
+    const link = get("DocOptions/_LinkDoc"), sum = get("\x05HwpSummaryInformation");
+    return { users: link ? linkDocUsers(link) : [], dates: sum ? summaryDates(sum) : [] };
+  }
+
+  const api = { readOle, writeOle, docMeta, summaryText };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HwpOle = api;
 })(typeof window !== "undefined" ? window : globalThis);
@@ -7994,7 +8047,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         out.push([path, b]);
       } else out.push([path, data]);
     }
-    return Ole.writeOle(out);
+    return Ole.writeOle(out, streams.times); // 저장소 시각 보존
   }
 
   // WASM 선별 통과분 확정: DocInfo 는 dec 로 headOk 선게이트 → 전체 레코드 워크
@@ -8186,6 +8239,18 @@ window.JUNO_WORKER_SRC="\n(function(e,t){typeof exports==`object`&&typeof module
     }
     return out;
   }
+  // 로그온명·문서 날짜 전용 소량 후보 (파이썬 gen_doc_meta 와 동일 구성)
+  function docMetaCandidates(users, dates) {
+    const out = new Set(), B = baseWords(users, true), F = [...new Set(dates.flatMap((d) => [d, d.slice(2), d.slice(4), d.slice(0, 4)]))];
+    for (const b of B) for (const s of PLIGHT.concat(SPEC_COMBOS)) out.add(b + s);
+    for (const f of F) for (const s of [""].concat(SPEC_SINGLE)) out.add(f + s);
+    for (const b of B) for (const f of F) { out.add(b + f); for (const s of SPEC_SINGLE) out.add(b + f + s); out.add(f + b); }
+    return [...out];
+  }
+  function docMetaPhases(rec) {
+    const c = rec.hwp ? docMetaCandidates(rec.hwp.meta.users, rec.hwp.meta.dates) : [];
+    return c.length ? [{ label: "문서 정보(로그온명·생성/수정일)", g: () => genList(c), n: c.length }] : [];
+  }
   function* pSpec(B) { for (const b of B) for (const s of SPEC_COMBOS) yield b + s; }
   // 한글+숫자+특수 혼합: 1~4자리 숫자, 자리 순서 3종(우선순위: KNS→SKN→NKS)
   const KO_MIX_ORDERS = [["K","N","S"],["S","K","N"],["N","K","S"]];
@@ -8302,10 +8367,11 @@ window.JUNO_WORKER_SRC="\n(function(e,t){typeof exports==`object`&&typeof module
             const det = HwpCrypto.detect(streams);
             if (!det || !det.scheme) { rec.status = (det && det.reason) ? det.reason : "암호없음"; renderList(); continue; }
             rec.kind = "hwp";
-            rec.hwp = { scheme: det.scheme, streams: streams, ve: HwpCrypto.buildVerify(streams) };
+            rec.hwp = { scheme: det.scheme, streams: streams, ve: HwpCrypto.buildVerify(streams), meta: HwpOle.docMeta(streams) };
             rec.status = "잠김";
             for (const h of fileHints(name)) autoHints.add(h);
             for (const h of summaryHints(streams)) autoHints.add(h);
+            for (const h of rec.hwp.meta.users) autoHints.add(h);
             for (const pw of foundPws) { if (HwpCrypto.verify(pw, rec.hwp.ve)) { rec.status = "해제됨"; rec.pw = pw; break; } }
             renderList(); continue;
           } catch (e) { rec.status = "오류(.hwp)"; renderList(); continue; }
@@ -8375,6 +8441,7 @@ window.JUNO_WORKER_SRC="\n(function(e,t){typeof exports==`object`&&typeof module
     try {
       let s = null; for (const [p, d] of streams) if (/HwpSummaryInformation/.test(p)) { s = d; break; }
       if (!s) return [];
+      s = HwpOle.summaryText(s);
       const out = new Set();
       const addTok = (t) => { if (t.length >= 2) out.add(t); if (t.length === 3 && /^[가-힣]{3}$/.test(t)) out.add(t.slice(1)); for (const a of orgAbbrevs(t)) out.add(a); }; // 3음절 성 제외 이름 + 기관 2글자 약어
       // UTF-16LE 한글/ASCII 런 (길이>=2)
@@ -8402,7 +8469,7 @@ window.JUNO_WORKER_SRC="\n(function(e,t){typeof exports==`object`&&typeof module
         const t = files.find((r) => isLockable(r) && r.status === "잠김"); if (!t) break;
         // 힌트(후보 단어)가 있으면 그 패턴을 먼저, 없으면 자동 탐색만 — 둘 다 CPU만 사용
         const hw = hintWords();
-        const phases = (hw.length ? patternPhases(hw, "") : []).concat(autoPhases());
+        const phases = docMetaPhases(t).concat(hw.length ? patternPhases(hw, "") : [], autoPhases());
         const pw = await crackPhases(t, phases);
         if (stopFlag) break;
         if (pw) { foundPws.push(pw); showFound(pw); const u = await applyPassword(pw); toast("'" + t.name + "' 암호 발견 → 같은 암호로 " + u + "개 해제됨.", "ok"); }

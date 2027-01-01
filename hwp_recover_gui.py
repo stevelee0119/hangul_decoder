@@ -19,9 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwp_recover as E
 
 
-def build_candidates(hints):
-    """힌트가 있으면 패턴 조합을 먼저, 없어도 자동 탐색으로 동작."""
-    gens = []
+def build_candidates(hints, target=None):
+    """문서 정보(로그온명·날짜) 소량 후보 → 힌트 패턴 조합 → 자동 탐색 순."""
+    gens = [E.gen_doc_meta(*E._doc_meta(target))]
     total = None
     words = [w for w in (hints or "").replace(",", " ").split() if w]
     if words:
@@ -135,7 +135,7 @@ class App:
                     pass
             if path in self.found:
                 continue
-            cands, total = build_candidates(hints)
+            cands, total = build_candidates(hints, target)
 
             def cb(tried, total, rate, _name=name, _fmt=fmt):
                 pct = (" · %.1f%%" % (100.0 * tried / total)) if total else ""

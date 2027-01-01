@@ -56,6 +56,8 @@ pyinstaller --onefile --windowed --add-binary "native/libjuno.so:native" \
   토큰을 자동 추출해 힌트칸에 병합한다(기존 입력 보존). 3음절 이름은 성 제외 이름
   (`홍길동`→`길동`), 부서·기관명은 2글자 약어(`기획재정부`→`기재`, `정보통신과`→`정통`)도
   함께 생성한다.
+- **문서 정보 우선 후보**(웹·CLI `--auto`·데스크톱 공통, .hwp 전용): 암호 없이 읽히는
+  `_LinkDoc` 의 윈도우 로그온명과 요약정보의 생성·수정일을 조합한 소량 후보를 가장 먼저 시도한다.
 - **복호화 파일 다운로드**로 암호 제거 사본 저장.
 
 ## 3. CLI (`hwp_recover.py`)
@@ -139,6 +141,8 @@ web/wasm/juno_wasm.c junorouse WASM 소스(AES-128+SHA1)
 web/wasm/juno.wasm   빌드된 WASM, juno.wasm.b64 는 base64
 scripts/mob_*.py   모바일 .hwp(DES) 역설계 분석 스크립트
 ALGORITHM.md       암호화 방식 명세(역설계 결과 포함)
+tests/             자동 테스트(합성 문서 사용): python -m unittest discover -s tests
+                   · node --test tests/test_ole.js
 ```
 
 ---
@@ -150,6 +154,8 @@ ALGORITHM.md       암호화 방식 명세(역설계 결과 포함)
 - 모바일 .hwp 는 DES 라 매우 빠르다.
 - 암호 제거 .hwp 사본은 구조·내용 검증을 마쳤으나, 한컴오피스에서의 실제
   열림 여부는 환경에 따라 확인이 필요하다(비번으로 바로 여는 경로는 항상 유효).
+- 복호화 사본은 내부 저장소의 생성·수정 시각을 원본대로 유지하지만 **증거 원본을 대신하지 못한다**.
+  FileHeader 가 바뀌고 미할당·슬랙 영역이 사라지므로, 감정·분석에는 원본과 해시값을 보존할 것.
 - 본인 권한 문서에만 사용할 것.
 
 ## 6. 근거 기반 패턴 우선순위 (국내 사용자 연구 반영)
