@@ -79,6 +79,10 @@
   .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
   .status{margin-top:4px;font-size:13px;padding:11px 13px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);min-height:20px;word-break:break-all}
   .status.ok{border-color:#1c6;color:var(--ok)} .status.err{border-color:#a44;color:var(--err)}
+  .tl{overflow-x:auto;margin-top:10px} .tl table{width:100%;min-width:620px;border-collapse:collapse;font-size:12px;line-height:1.5}
+  .tl th,.tl td{text-align:left;vertical-align:top;padding:7px 8px;border-bottom:1px solid var(--line)} .tl th{color:var(--mut)}
+  .tl td:nth-child(-n+2){white-space:nowrap} .tl td:last-child{color:var(--mut)}
+  #tlNotes{margin:12px 0 0;padding-left:18px;word-break:break-word}
   .foot{font-size:11px;color:var(--mut);text-align:center;margin-top:24px;line-height:1.8}
 </style>
 </head>
@@ -132,6 +136,16 @@
     <div class="lbl">✅ 찾은 암호</div>
     <div id="foundList"></div>
     <div class="hint">같은 시기·같은 업무 과정의 다른 문서를 함께 올리면 이 암호로 자동으로 열립니다.</div>
+  </div>
+
+  <div class="card" id="tlWrap" style="display:none">
+    <div class="proghead">
+      <span class="t" id="tlTitle">타임라인</span>
+      <span><button id="tlSave" class="mini">CSV 저장</button> <button id="tlClose" class="ghost mini">닫기</button></span>
+    </div>
+    <div class="hint" style="margin-top:8px">한국시간 기준입니다. 본문 항목(개체번호·메모·변경 추적)은 암호를 해제한 뒤 다시 눌러야 나옵니다.</div>
+    <div class="tl"><table><thead><tr><th>시각</th><th>구분</th><th>내용</th><th>비고</th></tr></thead><tbody id="tlRows"></tbody></table></div>
+    <ul id="tlNotes" class="hint"></ul>
   </div>
 
   <div class="card" id="manualWrap">

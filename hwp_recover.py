@@ -38,6 +38,7 @@ import base64
 import hashlib
 import itertools
 import os
+import re
 import sys
 import time
 import zipfile
@@ -421,15 +422,19 @@ class HwpTarget:
     _MAGIC = bytes.fromhex("38a4ce59")
 
     def decrypt_to(self, pw, out_path):
-        """암호를 제거한 .hwp 생성.
-        암호화 스트림(끝 16B 트레일러에 38a4ce59)을 복호화·압축해제해 저장하고,
-        FileHeader 의 압축/암호 플래그를 해제한 뒤 OLE 로 재작성한다."""
-        import struct
+        """암호를 제거한 .hwp 생성(OLE 재작성)."""
         _here = os.path.dirname(os.path.abspath(__file__))
         if _here not in sys.path:
             sys.path.insert(0, _here)
         from ole_writer import write_ole
 
+        # 저장소 생성·수정 시각은 편집 이력 단서이므로 원본 값을 그대로 옮긴다.
+        write_ole(self.decrypted_streams(pw), out_path, storage_times=_storage_times(self.ole))
+
+    def decrypted_streams(self, pw):
+        """암호화 스트림(끝 16B 트레일러에 38a4ce59)을 복호화·압축해제하고
+        FileHeader 의 압축/암호 플래그를 해제한 [(경로, 내용)]."""
+        import struct
         if self.scheme == "junorouse":
             key = _hwp_derive_key(pw)
             align = 16
@@ -465,8 +470,21 @@ class HwpTarget:
                 b[44:48] = struct.pack("<I", 0)  # EncryptVersion
                 data = bytes(b)
             new_streams.append((path, data))
+        return new_streams
 
-        write_ole(new_streams, out_path)
+
+def _storage_times(ole):
+    """{저장소 경로: (생성, 수정) FILETIME}. 루트는 ''."""
+    times = {}
+
+    def walk(entry, path):
+        times[path] = (entry.createTime, entry.modifyTime)
+        for kid in entry.kids:
+            if kid.entry_type == 1:  # storage
+                walk(kid, (path + "/" if path else "") + kid.name)
+
+    walk(ole.root, "")
+    return times
 
 
 # ==========================================================================
@@ -686,6 +704,7 @@ def _summary_hints(target):
                 data = ole.openstream(ent).read(); break
         if not data:
             return []
+        data = _summary_text(data) + b"\0\0"  # 마지막 문자열 런도 닫히도록
         out, seen, run = [], set(), []
         for i in range(0, len(data) - 1, 2):
             cp = data[i] | (data[i + 1] << 8)
@@ -706,6 +725,111 @@ def _summary_hints(target):
         return out[:20]
     except Exception:
         return []
+
+
+# 사람을 특정하지 못하는 기본 계정명 — 힌트로 쓰면 탐색만 느려진다.
+_GENERIC_USERS = {"user", "users", "admin", "administrator", "owner", "guest", "public",
+                  "default", "pc", "사용자"}
+# 탐색기 '새로 만들기' 서식·웹한글의 고정 생성일(박세율 2021, 표 7) — 실제 작성일이 아님.
+_TEMPLATE_DATES = {"20000927", "20041109", "20041110"}
+
+
+def _linkdoc_users(data):
+    """DocOptions/_LinkDoc 의 미리보기 임시파일 경로에서 윈도우 로그온명을 추출."""
+    text = data.decode("utf-16-le", "ignore")
+    out = []
+    for m in re.finditer(r"\\(?:Users|Documents and Settings|DOCUME~\d)\\([^\\/:*?\"<>|\x00-\x1f]{1,64})\\",
+                         text, re.I):
+        name = re.sub(r"~\d+$", "", m.group(1)).strip()   # 8.3 단축명 꼬리 제거
+        if name.lower() in _GENERIC_USERS:
+            continue
+        parts = [p for p in re.split(r"[\s._\-]+", name) if p]
+        for t in ([name] if not re.search(r"\s", name) else []) + parts:
+            out.append(t)
+            if re.match(r"^[가-힣]{3}$", t):
+                out.append(t[1:])                         # 성 제외 이름
+    return [t for t in dict.fromkeys(out) if len(t) >= 2 and t.lower() not in _GENERIC_USERS]
+
+
+def _summary_props(data):
+    """요약정보([MS-OLEPS] 속성 집합) → {속성ID: FILETIME 정수 또는 UTF-16LE 바이트}."""
+    import struct
+    props = {}
+    try:
+        sec = struct.unpack_from("<I", data, 44)[0]
+        count = struct.unpack_from("<I", data, sec + 4)[0]
+        for i in range(min(count, 64)):
+            pid, off = struct.unpack_from("<II", data, sec + 8 + 8 * i)
+            vtype, size = struct.unpack_from("<II", data, sec + off)
+            if vtype == 0x40:    # VT_FILETIME
+                props[pid] = struct.unpack_from("<Q", data, sec + off + 4)[0]
+            elif vtype == 0x1F:  # VT_LPWSTR
+                props[pid] = data[sec + off + 8:sec + off + 8 + 2 * size]
+    except struct.error:
+        pass  # 잘린·손상된 속성 집합: 읽은 데까지만 사용
+    return props
+
+
+def _summary_text(data):
+    """힌트로 쓸 속성(제목·주제·지은이·키워드·설명·마지막 저장한 사람)의 문자열만 모은다.
+    프로그램 버전·날짜 문자열은 단어당 수백만 후보를 낭비하므로 제외. 해석 실패 시 전체."""
+    props = _summary_props(data)
+    texts = [props[p] for p in (2, 3, 4, 5, 6, 8) if isinstance(props.get(p), bytes)]
+    return b"\0\0".join(texts) if texts else data
+
+
+def _summary_dates(data):
+    """요약정보의 수정일(13)·생성일(12)을 한국시간 YYYYMMDD 로 추출."""
+    from datetime import datetime, timedelta
+    props, found = _summary_props(data), {}
+    for pid in (13, 12):
+        ft = props.get(pid)
+        if isinstance(ft, int) and ft < 1 << 58:  # datetime 범위(~9999년) 초과 방지
+            day = datetime(1601, 1, 1) + timedelta(microseconds=ft // 10, hours=9)
+            if 1990 <= day.year <= 2100:
+                found[pid] = day.strftime("%Y%m%d")
+    if found.get(12) in _TEMPLATE_DATES:
+        del found[12]
+    return list(dict.fromkeys(found.values()))
+
+
+def _doc_meta(target):
+    """암호 없이 읽을 수 있는 문서 정보 → (로그온명 목록, 날짜 목록). HWPX 는 빈 목록."""
+    ole = getattr(target, "ole", None)
+    users, dates = [], []
+    if ole is not None:
+        try:
+            for ent in ole.listdir():
+                if ent == ["DocOptions", "_LinkDoc"]:
+                    users = _linkdoc_users(ole.openstream(ent).read())
+                elif ent == ["\x05HwpSummaryInformation"]:
+                    dates = _summary_dates(ole.openstream(ent).read())
+        except OSError:
+            pass  # 힌트용 스트림이 손상돼도 암호 탐색은 계속한다
+    return users, dates
+
+
+def gen_doc_meta(users, dates):
+    """로그온명·문서 날짜 전용 소량 후보(수천 개 이하). 날짜를 일반 단어로 넣으면 단어당
+    수백만 후보가 생겨 자동 탐색이 지연되므로 별도 단계로 분리한다."""
+    forms = list(dict.fromkeys(f for d in dates for f in (d, d[2:], d[4:], d[:4])))
+
+    def candidates():
+        bases = _base_words(users)
+        for b in bases:
+            for s in _PLIGHT + _SPEC_COMBOS:
+                yield b + s
+        for f in forms:
+            for s in [""] + _SPEC_SINGLE:
+                yield f + s
+        for b in bases:
+            for f in forms:
+                yield b + f
+                for s in _SPEC_SINGLE:
+                    yield b + f + s
+                yield f + b
+
+    yield from dict.fromkeys(candidates())
 
 
 def _cap_variants(w):
@@ -1287,7 +1411,7 @@ def build_candidates(args, target=None):
         gens.append(gen_brute(args.charset, args.min, args.max))
         c = count_space("brute", charset=args.charset, lo=args.min, hi=args.max)
         total = (total + c) if (total is not None and not args.dict) else None
-    words = []
+    words, users, dates = [], [], []
     if args.words:
         words += args.words.replace(",", " ").split()
     if args.wordlist:
@@ -1296,7 +1420,9 @@ def build_candidates(args, target=None):
                 words += line.replace(",", " ").split()
     # 메타데이터 자동 힌트(파일명·작성자) — 자동모드이고 --no-auto-hint 아닐 때
     if args.auto and not args.__dict__.get("no_auto_hint"):
-        meta = _file_hints(args.file) + (_summary_hints(target) if target is not None else [])
+        users, dates = _doc_meta(target)
+        meta = _file_hints(args.file) + (_summary_hints(target) if target is not None else []) + users
+        meta = list(dict.fromkeys(meta))
         if meta:
             print("[*] 자동 힌트(파일명·메타데이터): %s" % ", ".join(meta[:10]) + (" …" if len(meta) > 10 else ""))
             words += [w for w in meta if w not in words]
@@ -1305,10 +1431,31 @@ def build_candidates(args, target=None):
         gens.insert(0, gen_words(words))
         c = count_words(words)
         total = (total + c) if (total is not None and not args.dict) else None
+    if users or dates:
+        print("[*] 문서 정보 우선 후보: 로그온명 %s / 날짜 %s" % (", ".join(users) or "없음", ", ".join(dates) or "없음"))
+        gens.insert(0, gen_doc_meta(users, dates))
     if args.auto:
         gens.append(gen_auto())
         total = None  # 자동 모드는 개방형이라 총량 미상
     return itertools.chain(*gens), total
+
+
+def _save_timeline(path, pw, out_path):
+    """타임라인을 화면에 출력하고 CSV 로 저장. 성공 여부를 반환."""
+    import hwp_timeline
+    try:
+        rep = hwp_timeline.from_file(path, pw)
+        hwp_timeline.write_csv(rep, out_path)
+    except Exception as e:
+        print("[!] 타임라인 작성 실패: %s" % e)
+        return False
+    print("[*] 타임라인 (한국시간)")
+    for e in rep["events"]:
+        print("    %-23s  %s  %s: %s" % (e["time"], e["level"], e["source"], e["event"]))
+    for n in rep["notes"]:
+        print("    - %s" % n)
+    print("[+] 타임라인 저장 -> %s" % out_path)
+    return True
 
 
 def main():
@@ -1331,11 +1478,18 @@ def main():
     ap.add_argument("--max", type=int, default=6, help="무차별 최대 길이 (기본 6)")
     ap.add_argument("--workers", type=int, default=0, help="프로세스 수 (0=자동)")
     ap.add_argument("--out", help="복구 성공 시 암호 없는 파일 저장 경로")
+    ap.add_argument("--timeline", metavar="CSV", help="문서 안에 남은 시각을 정리해 CSV 로 저장 (.hwp 전용, 단독 사용 가능)")
     args = ap.parse_args()
 
     if not os.path.isfile(args.file):
         ap.error("파일이 없습니다: %s" % args.file)
-    if not (args.auto or args.words or args.wordlist or args.__dict__.get("try") or args.dict or args.mask or args.brute):
+    if args.timeline and (os.path.realpath(args.timeline) == os.path.realpath(args.file)
+                          or args.timeline.lower().endswith((".hwp", ".hwpx"))):
+        ap.error("--timeline 에는 문서가 아니라 저장할 CSV 경로를 지정하세요.")
+    attack = (args.auto or args.words or args.wordlist or args.__dict__.get("try") or args.dict or args.mask or args.brute)
+    if args.timeline and not attack:
+        sys.exit(0 if _save_timeline(args.file, None, args.timeline) else 2)
+    if not attack:
         ap.error("공격 모드를 하나 이상 지정하세요 (--auto / --words / --try / --dict / --mask / --brute).")
 
     print("[*] AES 백엔드: %s" % (_AES_BACKEND or "없음(!)"))
@@ -1361,6 +1515,8 @@ def main():
 
     if found is None:
         print("[-] 실패: 후보 안에서 암호를 찾지 못했습니다. (%d개 시도, %.1f초)" % (tried, dt))
+        if args.timeline:
+            _save_timeline(args.file, None, args.timeline)
         sys.exit(1)
 
     print("[+] 암호 발견: %r  (%d개 시도, %.1f초, %.0f개/초)" % (found, tried, dt, rate))
@@ -1370,6 +1526,8 @@ def main():
             print("[+] 복호화 완료 -> %s" % args.out)
         except Exception as e:
             print("[!] 복호화 중 오류: %s" % e)
+    if args.timeline:
+        _save_timeline(args.file, found, args.timeline)
 
 
 if __name__ == "__main__":

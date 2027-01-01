@@ -17,11 +17,12 @@ from tkinter import ttk, filedialog, messagebox
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwp_recover as E
+import hwp_timeline
 
 
-def build_candidates(hints):
-    """힌트가 있으면 패턴 조합을 먼저, 없어도 자동 탐색으로 동작."""
-    gens = []
+def build_candidates(hints, target=None):
+    """문서 정보(로그온명·날짜) 소량 후보 → 힌트 패턴 조합 → 자동 탐색 순."""
+    gens = [E.gen_doc_meta(*E._doc_meta(target))]
     total = None
     words = [w for w in (hints or "").replace(",", " ").split() if w]
     if words:
@@ -69,6 +70,7 @@ class App:
         self.stopbtn.pack(side="left", padx=6)
         self.savebtn = ttk.Button(br, text="복호화 파일 저장", command=self.save, state="disabled")
         self.savebtn.pack(side="right")
+        ttk.Button(br, text="타임라인 저장", command=self.save_timeline).pack(side="right", padx=6)
 
         self.bar = ttk.Progressbar(self.root, mode="determinate", maximum=100)
         self.bar.pack(fill="x", **pad)
@@ -135,7 +137,7 @@ class App:
                     pass
             if path in self.found:
                 continue
-            cands, total = build_candidates(hints)
+            cands, total = build_candidates(hints, target)
 
             def cb(tried, total, rate, _name=name, _fmt=fmt):
                 pct = (" · %.1f%%" % (100.0 * tried / total)) if total else ""
@@ -173,6 +175,34 @@ class App:
         if fail:
             msg += "\n일부 실패(암호로 한컴에서 직접 여는 것을 권장):\n" + "\n".join(fail)
         messagebox.showinfo("저장", msg)
+
+    def save_timeline(self):
+        """선택한 .hwp 안의 시각을 CSV 로 저장. 암호를 찾은 파일은 본문 항목까지 포함한다."""
+        targets = [f for f in self.files if f.lower().endswith(".hwp")]
+        if not targets:
+            messagebox.showwarning("안내", "먼저 .hwp 파일을 선택하세요. (.hwpx 는 지원하지 않습니다)"); return
+        outdir = filedialog.askdirectory(title="타임라인 CSV를 저장할 폴더")
+        if not outdir:
+            return
+        found = getattr(self, "found", {})
+        full = basic = 0; fail = []
+        for path in targets:
+            name = os.path.basename(path)
+            try:
+                rep = hwp_timeline.from_file(path, found.get(path))
+                hwp_timeline.write_csv(rep, os.path.join(outdir, os.path.splitext(name)[0] + "_타임라인.csv"))
+                if any("암호가 해제되지 않아" in n for n in rep["notes"]):
+                    basic += 1
+                else:
+                    full += 1
+            except Exception as ex:
+                fail.append("%s: %s" % (name, ex))
+        msg = "%d개 저장 완료." % (full + basic)
+        if basic:
+            msg += "\n%d개는 암호를 찾기 전이라 본문 항목(개체번호·메모·변경 추적)이 빠졌습니다." % basic
+        if fail:
+            msg += "\n실패:\n" + "\n".join(fail)
+        messagebox.showinfo("타임라인", msg)
 
     # ---- 큐 소비(메인스레드에서 UI 갱신) ----
     def _drain(self):
