@@ -235,7 +235,7 @@
     const autoHints = new Set();
     for (const f of fileList) {
       const name = f.name || "문서";
-      const rec = { name, kind: "hwpx", zip: null, entries: null, vt: null, ve: null, hwp: null, status: "로드중", pw: null };
+      const rec = { name, file: f, kind: "hwpx", zip: null, entries: null, vt: null, ve: null, hwp: null, status: "로드중", pw: null };
       files.push(rec); renderList();
       try {
         if (/\.hwp$/i.test(name) && !/\.hwpx$/i.test(name)) {
@@ -341,7 +341,7 @@
     return el.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   }
   async function autoRun() {
-    if (running) return; running = true; stopFlag = false; $("stopBtn").style.display = "";
+    if (running) return; running = true; stopFlag = false; $("stopBtn").style.display = "inline-block";
     try {
       while (!stopFlag) {
         const t = files.find((r) => isLockable(r) && r.status === "잠김"); if (!t) break;
@@ -513,6 +513,32 @@
   }
   function anchor(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 
+  // ================= 타임라인 (.hwp) =================
+  let timeline = null; // 화면에 표시 중인 보고서
+  async function showTimeline(rec) {
+    try {
+      const u = new Uint8Array(await rec.file.arrayBuffer());
+      let streams = HwpOle.readOle(u);
+      if (rec.hwp && rec.status === "해제됨") streams = HwpCrypto.decryptStreams(rec.pw, streams, rec.hwp.scheme);
+      const rep = HwpTimeline.build(streams, (d) => pako.inflateRaw(d));
+      rep.file = rec.name; rep.sha256 = CryptoJS.SHA256(cjU8WA(u)).toString();
+      timeline = rep;
+    } catch (e) { toast("타임라인을 만들지 못했습니다: " + (e && e.message || e), "err"); return; }
+    $("tlTitle").textContent = "타임라인 · " + timeline.file;
+    const fill = (box, tag, list, make) => { box.innerHTML = ""; for (const x of list) { const el = document.createElement(tag); make(el, x); box.appendChild(el); } };
+    fill($("tlRows"), "tr", timeline.events, (tr, e) => {
+      fill(tr, "td", [e.time, e.level, e.source + " · " + e.event, e.note], (td, v) => { td.textContent = v; });
+      tr.title = "원시값 " + e.raw;
+    });
+    fill($("tlNotes"), "li", timeline.notes.concat("SHA-256 " + timeline.sha256), (li, n) => { li.textContent = n; });
+    $("tlWrap").style.display = ""; $("tlWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  async function saveTimeline() {
+    const blob = new Blob([HwpTimeline.toCsv(timeline)], { type: "text/csv" }), name = timeline.file.replace(/\.hwp$/i, "") + "_타임라인.csv", dl = await getDownloads();
+    if (!dl) { anchor(blob, name); return; }
+    try { await dl.save({ filename: name, data: blob }); toast("저장 완료.", "ok"); } catch (_) { toast("저장 취소/실패.", "err"); }
+  }
+
   // ================= UI =================
   const $ = (id) => document.getElementById(id);
   function toast(m, c) { const el = $("status"); el.textContent = m; el.className = "status " + (c || ""); }
@@ -522,7 +548,7 @@
   function pct(a, b) { return a.toLocaleString() + "/" + (b > 1e9 ? b.toExponential(1) : Math.round(b).toLocaleString()); }
   function phaseWarn(n, rate) { if (!rate) return ""; const yrs = n / rate / 31557600; return yrs > 1 ? " ⚠ 전체 " + (yrs > 1e6 ? (yrs / 1e6).toExponential(1) + "백만년" : Math.round(yrs).toLocaleString() + "년") + " 규모" : ""; }
   function fmtEta(s) { if (!isFinite(s)) return "—"; s = Math.round(s); if (s < 60) return s + "초"; if (s < 3600) return (s / 60 | 0) + "분"; if (s < 86400) return (s / 3600 | 0) + "시간"; const d = s / 86400; if (d < 365) return Math.round(d) + "일"; const y = d / 365; return y > 1e6 ? (y / 1e6).toExponential(1) + "백만년" : Math.round(y).toLocaleString() + "년"; }
-  function showFound(pw) { const box = $("foundBox"); box.style.display = ""; const list = $("foundList"); if ([...list.children].some((c) => c.dataset.pw === pw)) return; const chip = document.createElement("div"); chip.className = "pwchip"; chip.dataset.pw = pw; const s = document.createElement("span"); s.className = "pwtext"; s.textContent = pw; const b = document.createElement("button"); b.className = "mini ghost"; b.textContent = "복사"; b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(pw); toast("복사됨: " + pw, "ok"); }; chip.appendChild(s); chip.appendChild(b); list.appendChild(chip); }
+  function showFound(pw) { const box = $("foundBox"); box.style.display = "block"; const list = $("foundList"); if ([...list.children].some((c) => c.dataset.pw === pw)) return; const chip = document.createElement("div"); chip.className = "pwchip"; chip.dataset.pw = pw; const s = document.createElement("span"); s.className = "pwtext"; s.textContent = pw; const b = document.createElement("button"); b.className = "mini ghost"; b.textContent = "복사"; b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(pw); toast("복사됨: " + pw, "ok"); }; chip.appendChild(s); chip.appendChild(b); list.appendChild(chip); }
   const SC = { "해제됨": "ok", "잠김": "lock", "찾는중": "run", "자동실패": "warn", "암호없음": "warn", "미지원(.hwp)": "warn", "HWPX아님": "err", "오류": "err", "로드중": "" };
   function renderList() {
     const box = $("fileList"); box.innerHTML = ""; if (!files.length) { $("fileListWrap").style.display = "none"; return; } $("fileListWrap").style.display = "";
@@ -531,6 +557,7 @@
       const nm = document.createElement("div"); nm.className = "fname"; nm.textContent = r.name;
       const right = document.createElement("div"); right.className = "fright";
       const st = document.createElement("span"); st.className = "badge " + (SC[r.status] || ""); st.textContent = r.status + (r.status === "해제됨" && r.pw ? " · " + r.pw : ""); right.appendChild(st);
+      if (/\.hwp$/i.test(r.name) && !/^오류|로드중/.test(r.status)) { const t = document.createElement("button"); t.className = "mini ghost"; t.textContent = "타임라인"; t.onclick = () => showTimeline(r); right.appendChild(t); }
       const x = document.createElement("button"); x.className = "mini ghost"; x.textContent = "✕"; x.onclick = () => { files.splice(i, 1); renderList(); updateButtons(); }; right.appendChild(x);
       row.appendChild(nm); row.appendChild(right); box.appendChild(row);
     });
@@ -539,7 +566,7 @@
   function updateButtons() {
     const done = files.filter((r) => r.status === "해제됨").length;
     const btn = $("dlAllBtn"); btn.disabled = !done; btn.textContent = done > 1 ? "복호화 ZIP 다운로드 (" + done + "개)" : "복호화 파일 다운로드"; btn.style.display = done ? "" : "none";
-    $("manualWrap").style.display = files.some((r) => isLockable(r) && r.status !== "해제됨") ? "" : "none";
+    $("manualWrap").style.display = files.some((r) => isLockable(r) && r.status !== "해제됨") ? "block" : "none";
   }
 
   window.addEventListener("DOMContentLoaded", function () {
@@ -551,6 +578,8 @@
     drop.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
     $("stopBtn").addEventListener("click", () => { stopFlag = true; toast("중지 중...", ""); });
     $("dlAllBtn").addEventListener("click", downloadAll);
+    $("tlSave").addEventListener("click", saveTimeline);
+    $("tlClose").addEventListener("click", () => { $("tlWrap").style.display = "none"; });
     $("manualBtn").addEventListener("click", async () => { const pw = $("pw").value; if (!pw) { toast("암호를 입력하세요.", "err"); return; } toast("확인 중...", ""); const u = await applyPassword(pw); if (u) { foundPws.push(pw); showFound(pw); toast(u + "개 파일 해제됨.", "ok"); } else toast("이 암호로 열리는 파일이 없습니다.", "err"); updateButtons(); });
     $("wordsFile").addEventListener("change", async (e) => { const f = e.target.files[0]; if (!f) return; const t = await f.text(); const cur = $("words").value.trim(); $("words").value = (cur ? cur + "\n" : "") + t; toast("후보 단어 파일을 불러왔습니다.", "ok"); });
     $("wordsBtn").addEventListener("click", async () => {

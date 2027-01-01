@@ -59,6 +59,7 @@ pyinstaller --onefile --windowed --add-binary "native/libjuno.so:native" \
 - **문서 정보 우선 후보**(웹·CLI `--auto`·데스크톱 공통, .hwp 전용): 암호 없이 읽히는
   `_LinkDoc` 의 윈도우 로그온명과 요약정보의 생성·수정일을 조합한 소량 후보를 가장 먼저 시도한다.
 - **복호화 파일 다운로드**로 암호 제거 사본 저장.
+- **타임라인**(.hwp 전용): 파일 목록의 `타임라인` 버튼으로 문서 안에 남은 시각을 표로 보고 CSV 로 저장한다.
 
 ## 3. CLI (`hwp_recover.py`)
 
@@ -71,10 +72,18 @@ python hwp_recover.py secret.hwp --words "홍길동,hong,인사과,2024"
 
 # 자동(사전·마스크·무차별 포함) + 복호화 사본 생성
 python hwp_recover.py secret.hwp --auto --out recovered.hwp
+
+# 타임라인 CSV (암호를 알면 --try 로 함께 지정해야 본문 항목까지 포함)
+python hwp_recover.py secret.hwp --try "test1234" --timeline timeline.csv
 ```
 
 주요 옵션: `--try`, `--words`/`--wordlist`, `--dict`, `--mask`, `--brute`
-(`--charset/--min/--max`), `--auto`, `--out`, `--workers`.
+(`--charset/--min/--max`), `--auto`, `--out`, `--timeline`, `--workers`.
+
+**타임라인(`--timeline`, 데스크톱 `타임라인 저장`, 웹 `타임라인`)**: 저장소·요약정보·미리보기 경로·미할당 영역의
+시각은 암호 없이, 개체번호·메모·변경 추적은 암호를 푼 뒤에 나온다. 암호가 없는 .hwp 에도 쓸 수 있다.
+각 항목은 `기록값`(파일에 시각으로 적힌 값)·`추정`(계산으로 풀어낸 값)·`고정값`(서식이 넣은 값)으로 구분한다.
+**원본 파일에서 실행할 것** — 복호화 사본에는 미할당 영역이 남지 않는다. 한계는 ALGORITHM.md §16 참고.
 
 **한글을 영문 모드로 친 암호(두벌식)**: 힌트나 단어목록에 한글 단어를 넣으면
 **임의의 한글 단어**를 두벌식 영문 키스트로크로 변환해 함께 시도합니다(규칙 기반,
@@ -123,6 +132,7 @@ cd native && gcc -O3 -march=native -maes -shared -fPIC -o libjuno.so juno.c
 ```
 hwp_recover_gui.py 데스크톱 GUI 앱(설치형, 풀 성능)
 hwp_recover.py     통합 크래커(HWPX/PC hwp/모바일 hwp) + 복호화 사본 생성
+hwp_timeline.py    문서 내부 시각 타임라인(.hwp)
 ole_writer.py      OLE2/CFB 작성기(.hwp 재작성용)
 ko_dict.txt        한글 상용어 사전(빈도순 약 18,000, 군 용어 우선)
 ko_mil.txt         군 용어 사전(계급·제대·병과 등)
@@ -131,6 +141,7 @@ web/index.html     브라우저 도구(빌드 결과, 모든 라이브러리·�
 web/template.html  index.html 빌드용 템플릿
 web/hwp_ole.js     OLE2 읽기/쓰기(JS)
 web/hwp_crypto.js  junorouse + 모바일 DES(JS)
+web/hwp_timeline.js 타임라인(hwp_timeline.py 와 같은 규칙)
 web/app.js         UI·탐색·힌트·워커풀 로직
 web/ko_dict.js     한글 사전(JS 내장용)
 web/juno_wasm.js   WASM 로더(모듈 캐시·스캐너)

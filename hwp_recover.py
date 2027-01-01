@@ -422,15 +422,19 @@ class HwpTarget:
     _MAGIC = bytes.fromhex("38a4ce59")
 
     def decrypt_to(self, pw, out_path):
-        """암호를 제거한 .hwp 생성.
-        암호화 스트림(끝 16B 트레일러에 38a4ce59)을 복호화·압축해제해 저장하고,
-        FileHeader 의 압축/암호 플래그를 해제한 뒤 OLE 로 재작성한다."""
-        import struct
+        """암호를 제거한 .hwp 생성(OLE 재작성)."""
         _here = os.path.dirname(os.path.abspath(__file__))
         if _here not in sys.path:
             sys.path.insert(0, _here)
         from ole_writer import write_ole
 
+        # 저장소 생성·수정 시각은 편집 이력 단서이므로 원본 값을 그대로 옮긴다.
+        write_ole(self.decrypted_streams(pw), out_path, storage_times=_storage_times(self.ole))
+
+    def decrypted_streams(self, pw):
+        """암호화 스트림(끝 16B 트레일러에 38a4ce59)을 복호화·압축해제하고
+        FileHeader 의 압축/암호 플래그를 해제한 [(경로, 내용)]."""
+        import struct
         if self.scheme == "junorouse":
             key = _hwp_derive_key(pw)
             align = 16
@@ -466,21 +470,21 @@ class HwpTarget:
                 b[44:48] = struct.pack("<I", 0)  # EncryptVersion
                 data = bytes(b)
             new_streams.append((path, data))
+        return new_streams
 
-        # 저장소 생성·수정 시각은 편집 이력 단서이므로 원본 값을 그대로 옮긴다.
-        write_ole(new_streams, out_path, storage_times=self._storage_times())
 
-    def _storage_times(self):
-        times = {}
+def _storage_times(ole):
+    """{저장소 경로: (생성, 수정) FILETIME}. 루트는 ''."""
+    times = {}
 
-        def walk(entry, path):
-            times[path] = (entry.createTime, entry.modifyTime)
-            for kid in entry.kids:
-                if kid.entry_type == 1:  # storage
-                    walk(kid, (path + "/" if path else "") + kid.name)
+    def walk(entry, path):
+        times[path] = (entry.createTime, entry.modifyTime)
+        for kid in entry.kids:
+            if kid.entry_type == 1:  # storage
+                walk(kid, (path + "/" if path else "") + kid.name)
 
-        walk(self.ole.root, "")
-        return times
+    walk(ole.root, "")
+    return times
 
 
 # ==========================================================================
@@ -1436,6 +1440,24 @@ def build_candidates(args, target=None):
     return itertools.chain(*gens), total
 
 
+def _save_timeline(path, pw, out_path):
+    """타임라인을 화면에 출력하고 CSV 로 저장. 성공 여부를 반환."""
+    import hwp_timeline
+    try:
+        rep = hwp_timeline.from_file(path, pw)
+        hwp_timeline.write_csv(rep, out_path)
+    except Exception as e:
+        print("[!] 타임라인 작성 실패: %s" % e)
+        return False
+    print("[*] 타임라인 (한국시간)")
+    for e in rep["events"]:
+        print("    %-23s  %s  %s: %s" % (e["time"], e["level"], e["source"], e["event"]))
+    for n in rep["notes"]:
+        print("    - %s" % n)
+    print("[+] 타임라인 저장 -> %s" % out_path)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="HWP/HWPX 열기암호 복구 도구 (본인 권한 문서 전용)",
@@ -1456,11 +1478,18 @@ def main():
     ap.add_argument("--max", type=int, default=6, help="무차별 최대 길이 (기본 6)")
     ap.add_argument("--workers", type=int, default=0, help="프로세스 수 (0=자동)")
     ap.add_argument("--out", help="복구 성공 시 암호 없는 파일 저장 경로")
+    ap.add_argument("--timeline", metavar="CSV", help="문서 안에 남은 시각을 정리해 CSV 로 저장 (.hwp 전용, 단독 사용 가능)")
     args = ap.parse_args()
 
     if not os.path.isfile(args.file):
         ap.error("파일이 없습니다: %s" % args.file)
-    if not (args.auto or args.words or args.wordlist or args.__dict__.get("try") or args.dict or args.mask or args.brute):
+    if args.timeline and (os.path.realpath(args.timeline) == os.path.realpath(args.file)
+                          or args.timeline.lower().endswith((".hwp", ".hwpx"))):
+        ap.error("--timeline 에는 문서가 아니라 저장할 CSV 경로를 지정하세요.")
+    attack = (args.auto or args.words or args.wordlist or args.__dict__.get("try") or args.dict or args.mask or args.brute)
+    if args.timeline and not attack:
+        sys.exit(0 if _save_timeline(args.file, None, args.timeline) else 2)
+    if not attack:
         ap.error("공격 모드를 하나 이상 지정하세요 (--auto / --words / --try / --dict / --mask / --brute).")
 
     print("[*] AES 백엔드: %s" % (_AES_BACKEND or "없음(!)"))
@@ -1486,6 +1515,8 @@ def main():
 
     if found is None:
         print("[-] 실패: 후보 안에서 암호를 찾지 못했습니다. (%d개 시도, %.1f초)" % (tried, dt))
+        if args.timeline:
+            _save_timeline(args.file, None, args.timeline)
         sys.exit(1)
 
     print("[+] 암호 발견: %r  (%d개 시도, %.1f초, %.0f개/초)" % (found, tried, dt, rate))
@@ -1495,6 +1526,8 @@ def main():
             print("[+] 복호화 완료 -> %s" % args.out)
         except Exception as e:
             print("[!] 복호화 중 오류: %s" % e)
+    if args.timeline:
+        _save_timeline(args.file, found, args.timeline)
 
 
 if __name__ == "__main__":

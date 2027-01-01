@@ -171,8 +171,8 @@
     return recordsOk(full, ft);
   }
 
-  // 복호화된 무암호 .hwp 바이트 생성
-  function decryptToBytes(pw, streams, scheme) {
+  // 암호화 스트림을 풀고 압축·암호 플래그를 해제한 [[경로, 내용]] (.times·.orphans 유지)
+  function decryptStreams(pw, streams, scheme) {
     const align = scheme === "junorouse" ? 16 : 8;
     const key = scheme === "junorouse" ? deriveJuno(pw) : mobileKey(pw);
     const decFn = scheme === "junorouse" ? (d) => junoCfbDecrypt(key, d) : (d) => desEcbDecrypt(key, d);
@@ -199,8 +199,12 @@
         out.push([path, b]);
       } else out.push([path, data]);
     }
-    return Ole.writeOle(out, streams.times); // 저장소 시각 보존
+    out.times = streams.times; out.orphans = streams.orphans;
+    return out;
   }
+
+  // 복호화된 무암호 .hwp 바이트 생성 (저장소 시각 보존)
+  function decryptToBytes(pw, streams, scheme) { const out = decryptStreams(pw, streams, scheme); return Ole.writeOle(out, out.times); }
 
   // WASM 선별 통과분 확정: DocInfo 는 dec 로 headOk 선게이트 → 전체 레코드 워크
   function confirmDec(pw, dec, ve) {
@@ -208,7 +212,7 @@
     const ft = ve.isDoc === false ? null : 0x10;
     return recordsOk(partialInflate(junoDecFull(deriveJuno(pw), ve.ctfull)), ft);
   }
-  const api = { deriveJuno, junoCfbDecrypt, mobileKey, desEcbDecrypt, detect, buildVerify, verify, confirmDec, decryptToBytes };
+  const api = { deriveJuno, junoCfbDecrypt, mobileKey, desEcbDecrypt, detect, buildVerify, verify, confirmDec, decryptStreams, decryptToBytes };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HwpCrypto = api;
 })(typeof window !== "undefined" ? window : globalThis);

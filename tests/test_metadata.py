@@ -129,7 +129,7 @@ class WebBundle(unittest.TestCase):
             with open(os.path.join(ROOT, "web", name), encoding="utf-8") as f:
                 return f.read()
         html = read("index.html")
-        for name in ("hwp_ole.js", "hwp_crypto.js", "app.js"):
+        for name in ("hwp_ole.js", "hwp_crypto.js", "hwp_timeline.js", "app.js"):
             self.assertTrue(read(name) in html, name + " 이 index.html 에 반영되지 않음")
 
 

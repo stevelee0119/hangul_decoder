@@ -4,6 +4,8 @@
   const SEC = 512, MINI = 64, CUTOFF = 4096;
   const ENDOFCHAIN = 0xFFFFFFFE, FREESECT = 0xFFFFFFFF, FATSECT = 0xFFFFFFFD, NOSTREAM = 0xFFFFFFFF;
 
+  const STORAGES = new Set(["Root Entry", "BodyText", "BinData", "DocOptions", "Scripts", "XMLTemplate", "DocHistory", "ViewText"]);
+
   // ---------------- READER ----------------
   function readOle(buf) {
     const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -51,6 +53,21 @@
     // 저장소별 생성·수정 시각(FILETIME 16바이트 원본). 키는 경로, 루트는 ''
     const times = {};
     const timesOf = (idx) => dirBytes.slice(idx * 128 + 100, idx * 128 + 116);
+    // FAT 에서 쓰이지 않는 섹터에 남은 이전 저장소 항목: [이름, 시각 16바이트, 파일 위치]
+    function orphans() {
+      const out = [];
+      for (let s = 0; (s + 2) * SEC <= u.length; s++) {
+        if (s < fat.length && fat[s] !== FREESECT) continue;
+        for (let at = (s + 1) * SEC; at < (s + 2) * SEC; at += 128) {
+          const n = dv.getUint16(at + 64, true), type = u[at + 66];
+          if ((type !== 1 && type !== 5) || n < 4 || n > 64) continue;
+          let name = ""; for (let j = 0; j + 1 < n - 2; j += 2) name += String.fromCharCode(dv.getUint16(at + j, true));
+          const raw = u.slice(at + 100, at + 116), cur = times[name === "Root Entry" ? "" : name];
+          if (STORAGES.has(name) && !(cur && cur.every((b, i) => b === raw[i]))) out.push([name, raw, at]);
+        }
+      }
+      return out;
+    }
     const seen = new Set();
     function walk(idx, prefix) {
       if (idx === NOSTREAM || idx >= entries.length || idx === 0 || seen.has(idx)) return;
@@ -64,6 +81,7 @@
     }
     if (root) { times[""] = timesOf(0); walk(root.child, ""); }
     streams.times = times;
+    streams.orphans = orphans();
     return streams; // [[path, Uint8Array]]
   }
 
@@ -172,14 +190,14 @@
     }
     return [...out].filter((t) => t.length >= 2 && !GENERIC_USERS.has(t.toLowerCase()));
   }
-  function summaryProps(d) { // [MS-OLEPS] 속성 집합 → {속성ID: ms(FILETIME) 또는 UTF-16LE 바이트}
+  function summaryProps(d) { // [MS-OLEPS] 속성 집합 → {속성ID: FILETIME(BigInt) 또는 UTF-16LE 바이트}
     const dv = new DataView(d.buffer, d.byteOffset, d.byteLength), props = {};
     try {
       const sec = dv.getUint32(44, true), count = Math.min(dv.getUint32(sec + 4, true), 64);
       for (let i = 0; i < count; i++) {
         const pid = dv.getUint32(sec + 8 + i * 8, true), at = sec + dv.getUint32(sec + 12 + i * 8, true);
         const type = dv.getUint32(at, true), low = dv.getUint32(at + 4, true);
-        if (type === 0x40) props[pid] = (dv.getUint32(at + 8, true) * 4294967296 + low) / 1e4 - 11644473600000;
+        if (type === 0x40) props[pid] = dv.getBigUint64(at + 4, true);
         else if (type === 0x1F) props[pid] = d.subarray(at + 8, at + 8 + 2 * low);
       }
     } catch (e) { if (!(e instanceof RangeError)) throw e; } // 잘린 속성 집합: 읽은 데까지만 사용
@@ -192,8 +210,8 @@
   function summaryDates(d) { // 수정일(13)·생성일(12) → 한국시간 YYYYMMDD
     const props = summaryProps(d), found = {};
     for (const pid of [13, 12]) {
-      if (typeof props[pid] !== "number") continue;
-      const day = new Date(props[pid] + 9 * 3600000), y = day.getUTCFullYear();
+      if (typeof props[pid] !== "bigint") continue;
+      const day = new Date(Number(props[pid] / 10000n) - 11644473600000 + 9 * 3600000), y = day.getUTCFullYear();
       if (y >= 1990 && y <= 2100) found[pid] = day.toISOString().slice(0, 10).replace(/-/g, "");
     }
     if (TEMPLATE_DATES.has(found[12])) delete found[12];
@@ -205,7 +223,7 @@
     return { users: link ? linkDocUsers(link) : [], dates: sum ? summaryDates(sum) : [] };
   }
 
-  const api = { readOle, writeOle, docMeta, summaryText };
+  const api = { readOle, writeOle, docMeta, summaryText, summaryProps };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HwpOle = api;
 })(typeof window !== "undefined" ? window : globalThis);
