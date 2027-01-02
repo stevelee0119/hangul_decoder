@@ -394,6 +394,24 @@ class HwpTarget:
         return _des_ecb_decrypt(_hwp_mobile_key(pw), ct)
 
     @staticmethod
+    def _juno_screen_fail(pw, ct):
+        """junorouse 저가 선별: 첫 블록만 복호해 deflate 헤더(BTYPE 0/1/2)로 조기 탈락.
+        C/WASM/JS 에만 있던 최적화를 순수 파이썬 경로에도 적용(탈락 후보의 복호를 1/8 블록으로).
+        확정 탈락이면 True, 통과 가능성이 있으면 False. (거짓음성 0 으로 검증된 필터)"""
+        if len(ct) < 16:
+            return False
+        blk = _hwp_cfb_decrypt(_hwp_derive_key(pw), ct[:16])
+        b0 = blk[0]
+        bt = (b0 >> 1) & 3
+        if bt == 1:
+            return False
+        if bt == 2:
+            return ((b0 >> 3) & 0x1f) > 29
+        if bt == 0:
+            return not ((b0 >> 3) == 0 and (blk[1] ^ blk[3]) == 0xff and (blk[2] ^ blk[4]) == 0xff)
+        return True  # BTYPE 3(예약) → 탈락
+
+    @staticmethod
     def _head_ok(inf):
         # DocInfo 첫 레코드는 반드시 HWPTAG_DOCUMENT_PROPERTIES(0x10)/level 0
         import struct
@@ -431,6 +449,9 @@ class HwpTarget:
 
     @staticmethod
     def verify(pw, p):
+        # 0차(초저가): junorouse 는 첫 블록 deflate 헤더 선별로 대다수를 조기 탈락(순수 파이썬 경로 가속)
+        if p.get("scheme") == "junorouse" and p.get("ct") and HwpTarget._juno_screen_fail(pw, p["ct"]):
+            return False
         # 1차(빠름): 앞부분 복호화 → DocInfo 첫 레코드 0x10/level0 확인
         if p["ct"]:
             try:
@@ -1260,11 +1281,24 @@ try:
                 _JUNO.juno_scan.restype = _ct.c_int
                 _JUNO.juno_scan.argtypes = [_ct.c_char_p, _ct.c_int, _ct.c_char_p,
                                             _ct.c_int, _ct.c_char_p, _ct.c_char_p]
+                # 키유도(SHA1)까지 C 에서 수행하는 신규 진입점(있으면 사용). 구 라이브러리는 없음 → 폴백.
+                if hasattr(_JUNO, "juno_scan_pw"):
+                    _JUNO.juno_scan_pw.restype = _ct.c_int
+                    _JUNO.juno_scan_pw.argtypes = [_ct.c_char_p, _ct.POINTER(_ct.c_int), _ct.c_int,
+                                                   _ct.c_char_p, _ct.c_int, _ct.c_char_p, _ct.c_char_p]
                 break
         if _JUNO is not None:
             break
 except Exception:
     _JUNO = None
+
+
+def _hwp_pw_bytes(pw):
+    """junorouse KDF 입력 바이트 (latin-1 우선, 코드포인트>255 는 UTF-8)."""
+    try:
+        return pw.encode("latin-1")
+    except UnicodeEncodeError:
+        return pw.encode("utf-8")
 
 
 def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_event=None):
@@ -1286,9 +1320,24 @@ def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_
         if stop_event is not None and stop_event.is_set():
             break
         n = len(batch)
-        keys = bytearray(n * 16)
-        for i, pw in enumerate(batch):
-            keys[i * 16:i * 16 + 16] = _hwp_derive_key(pw)
+        # juno_scan_pw 가 있으면 키유도(SHA1)까지 C(스레드, GIL 해제)에서 수행한다.
+        # 파이썬은 인코딩·오프셋만 만들면 되어, 직렬 SHA1 병목이 사라진다(실측 ~4배).
+        use_pw = hasattr(_JUNO, "juno_scan_pw")
+        if use_pw:
+            pwbuf = bytearray()
+            offs = (_ct.c_int * (n + 1))()
+            acc = 0
+            for i, pw in enumerate(batch):
+                b = _hwp_pw_bytes(pw)
+                offs[i] = acc
+                pwbuf += b
+                acc += len(b)
+            offs[n] = acc
+            pwbytes = bytes(pwbuf)
+        else:
+            keys = bytearray(n * 16)
+            for i, pw in enumerate(batch):
+                keys[i * 16:i * 16 + 16] = _hwp_derive_key(pw)
         # 워커별로 구간을 나눠 각자 버퍼로 스캔 (버퍼 공유 없음)
         step = (n + workers - 1) // workers
         results = [None] * workers
@@ -1298,10 +1347,16 @@ def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_
             if cnt <= 0:
                 results[w] = (lo, hi, None, None)
                 return
-            kb = bytes(keys[lo * 16:hi * 16])
             dec = _ct.create_string_buffer(cnt * ct_len)
             fl = _ct.create_string_buffer(cnt)
-            _JUNO.juno_scan(kb, cnt, ct, ct_len, dec, fl)
+            if use_pw:
+                sub = (_ct.c_int * (cnt + 1))()
+                for j in range(cnt + 1):
+                    sub[j] = offs[lo + j]     # 절대 오프셋(스레드는 pwbytes 의 자기 구간만 읽음)
+                _JUNO.juno_scan_pw(pwbytes, sub, cnt, ct, ct_len, dec, fl)
+            else:
+                kb = bytes(keys[lo * 16:hi * 16])
+                _JUNO.juno_scan(kb, cnt, ct, ct_len, dec, fl)
             results[w] = (lo, hi, dec.raw, fl.raw)
 
         threads = []

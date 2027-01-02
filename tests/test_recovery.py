@@ -173,7 +173,11 @@ class CoreRecoveryTests(unittest.TestCase):
 
     def test_gui_auto_hints_include_filename_and_summary(self):
         sys.path.insert(0, ROOT)
-        import hwp_recover_gui as G
+        try:
+            import hwp_recover_gui as G
+        except ImportError as e:
+            # GUI 툴킷(tkinter) 미탑재 환경에서는 에러가 아니라 skip (핵심 복구 로직과 무관)
+            self.skipTest("GUI 모듈 로드 불가: %s" % e)
         src = os.path.join(self.tmp, "20270102_기획재정부_보고.hwp")
         encrypted_hwp(src, "rldjr2027!")
         with E.open_target(src) as t:
