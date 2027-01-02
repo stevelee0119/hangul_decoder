@@ -20,11 +20,28 @@ import hwp_recover as E
 import hwp_timeline
 
 
-def build_candidates(hints, target=None):
-    """문서 정보(로그온명·날짜) 소량 후보 → 힌트 패턴 조합 → 자동 탐색 순."""
-    gens = [E.gen_doc_meta(*E._doc_meta(target))]
+def extract_auto_hints(path, target=None):
+    """파일명·OLE 요약정보·_LinkDoc 로그온명에서 자동 힌트 추출."""
+    hints = list(E._file_hints(path))
+    if target is not None:
+        hints += E._summary_hints(target)
+        users, _ = E._doc_meta(target)
+        hints += users
+    return list(dict.fromkeys(h for h in hints if h))
+
+
+def build_candidates(hints, target=None, path=None):
+    """문서 정보(로그온명·날짜) 소량 후보 → 힌트(+메타데이터) 패턴 조합 → 자동 탐색 순."""
+    users, dates = E._doc_meta(target) if target is not None else ([], [])
+    gens = []
+    if users or dates:
+        gens.append(E.gen_doc_meta(users, dates))
     total = None
     words = [w for w in (hints or "").replace(",", " ").split() if w]
+    if path:
+        for h in extract_auto_hints(path, target):
+            if h not in words:
+                words.append(h)
     if words:
         gens.append(E.gen_words(words))
     gens.append(E.gen_auto())
@@ -35,8 +52,9 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("HWP · HWPX 암호 복구")
-        root.geometry("640x560")
+        root.geometry("680x620")
         self.files = []
+        self.found = {}
         self.stop_event = threading.Event()
         self.worker = None
         self.q = queue.Queue()
@@ -57,10 +75,17 @@ class App:
         self.filelbl.pack(side="left", padx=8, pady=8)
         ttk.Button(fr, text="파일 선택…", command=self.pick).pack(side="right", padx=8)
 
-        hr = ttk.LabelFrame(self.root, text="힌트(선택) — 이름·부서·사업명·연도 등. 비워 두면 자동 탐색")
+        hr = ttk.LabelFrame(self.root, text="힌트(선택) — 파일명·메타데이터에서 자동 추출되며 직접 수정 가능")
         hr.pack(fill="x", **pad)
         self.hint = tk.Text(hr, height=3)
         self.hint.pack(fill="x", padx=8, pady=8)
+
+        mr = ttk.LabelFrame(self.root, text="아는 암호 바로 적용(선택)")
+        mr.pack(fill="x", **pad)
+        self.manual_pw = ttk.Entry(mr, show="*")
+        self.manual_pw.pack(side="left", fill="x", expand=True, padx=8, pady=6)
+        self.manual_pw.bind("<Return>", lambda _e: self.apply_manual())
+        ttk.Button(mr, text="암호 적용", command=self.apply_manual).pack(side="right", padx=8, pady=6)
 
         br = ttk.Frame(self.root)
         br.pack(fill="x", **pad)
@@ -70,11 +95,13 @@ class App:
         self.stopbtn.pack(side="left", padx=6)
         self.savebtn = ttk.Button(br, text="복호화 파일 저장", command=self.save, state="disabled")
         self.savebtn.pack(side="right")
-        ttk.Button(br, text="타임라인 저장", command=self.save_timeline).pack(side="right", padx=6)
+        self.copybtn = ttk.Button(br, text="암호 복사", command=self.copy_pw, state="disabled")
+        self.copybtn.pack(side="right", padx=6)
+        ttk.Button(br, text="타임라인 저장", command=self.save_timeline).pack(side="right")
 
         self.bar = ttk.Progressbar(self.root, mode="determinate", maximum=100)
         self.bar.pack(fill="x", **pad)
-        self.status = ttk.Label(self.root, text="파일을 선택하고 '암호 찾기 시작'을 누르세요.", wraplength=600)
+        self.status = ttk.Label(self.root, text="파일을 선택하고 '암호 찾기 시작'을 누르세요.", wraplength=640)
         self.status.pack(fill="x", **pad)
 
         rr = ttk.LabelFrame(self.root, text="결과")
@@ -91,11 +118,68 @@ class App:
             self.files = list(fs)
             self.filelbl.config(text="%d개: %s" % (len(fs), ", ".join(os.path.basename(f) for f in fs)))
             self._reset_results()
+            self._merge_auto_hints(self.files)
+
+    def _merge_auto_hints(self, paths):
+        existing = [w for w in self.hint.get("1.0", "end").strip().replace(",", " ").split() if w]
+        seen = {w.lower() for w in existing}
+        added = []
+        for path in paths:
+            hints = list(E._file_hints(path))
+            try:
+                with E.open_target(path) as target:
+                    hints = extract_auto_hints(path, target)
+            except Exception:
+                pass
+            for h in hints:
+                if h.lower() not in seen:
+                    seen.add(h.lower())
+                    existing.append(h)
+                    added.append(h)
+        if added:
+            self.hint.delete("1.0", "end")
+            self.hint.insert("1.0", ", ".join(existing))
+            self.status.config(text="자동 힌트 추출: " + ", ".join(added[:8]) + (" …" if len(added) > 8 else ""))
 
     def _reset_results(self):
         self.found = {}  # path -> pw
         self.result.config(state="normal"); self.result.delete("1.0", "end"); self.result.config(state="disabled")
         self.savebtn.config(state="disabled")
+        self.copybtn.config(state="disabled")
+
+    def apply_manual(self):
+        if not self.files:
+            messagebox.showwarning("안내", "먼저 파일을 선택하세요."); return
+        pw = self.manual_pw.get()
+        if not pw:
+            messagebox.showwarning("안내", "적용할 암호를 입력하세요."); return
+        unlocked = 0
+        for path in self.files:
+            if path in self.found:
+                continue
+            name = os.path.basename(path)
+            try:
+                with E.open_target(path) as target:
+                    if target.verify(pw, target.verify_params()):
+                        self.found[path] = pw
+                        self._append("✅ [%s] 암호: %s   (수동 입력)" % (name, pw))
+                        unlocked += 1
+            except Exception:
+                pass
+        if unlocked:
+            self.savebtn.config(state="normal")
+            self.copybtn.config(state="normal")
+            self.status.config(text="수동 암호로 %d개 파일 해제됨." % unlocked)
+        else:
+            self.status.config(text="이 암호로 열리는 잠긴 파일이 없습니다.")
+
+    def copy_pw(self):
+        pws = list(dict.fromkeys(self.found.values()))
+        if not pws:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(pws))
+        self.status.config(text="암호 복사됨: " + ", ".join(pws))
 
     def start(self):
         if not self.files:
@@ -114,7 +198,6 @@ class App:
         self.q.put(("status", "중지 중…"))
 
     def _run(self, files, hints):
-        import time
         for path in files:
             if self.stop_event.is_set():
                 break
@@ -125,34 +208,35 @@ class App:
             except Exception as ex:
                 self.q.put(("line", "[%s] 열 수 없음: %s" % (name, ex)))
                 continue
-            fmt = getattr(target, "format_name", "?")
-            # 이미 찾은 암호 먼저 시도 (같은 업무 문서는 암호 공유 가능성)
-            for pw in list(self.found.values()):
-                try:
-                    if target.verify(pw, target.verify_params()):
-                        self.found[path] = pw
-                        self.q.put(("found", (name, pw, "기존 암호 재사용")))
-                        break
-                except Exception:
-                    pass
-            if path in self.found:
-                continue
-            cands, total = build_candidates(hints, target)
+            with target:
+                fmt = getattr(target, "format_name", "?")
+                # 이미 찾은 암호 먼저 시도 (같은 업무 문서는 암호 공유 가능성)
+                vp = target.verify_params()
+                for pw in list(dict.fromkeys(self.found.values())):
+                    try:
+                        if target.verify(pw, vp):
+                            self.found[path] = pw
+                            self.q.put(("found", (name, pw, "기존 암호 재사용")))
+                            break
+                    except Exception:
+                        pass
+                if path in self.found:
+                    continue
+                cands, total = build_candidates(hints, target, path=path)
 
-            def cb(tried, total, rate, _name=name, _fmt=fmt):
-                pct = (" · %.1f%%" % (100.0 * tried / total)) if total else ""
-                self.q.put(("progress", (tried, total)))
-                self.q.put(("status", "[%s · %s] %s개 시도%s · %s개/초" %
-                            (_name, _fmt, format(tried, ","), pct, format(int(rate), ","))))
+                def cb(tried, total, rate, _name=name, _fmt=fmt):
+                    pct = (" · %.1f%%" % (100.0 * tried / total)) if total else ""
+                    self.q.put(("progress", (tried, total)))
+                    self.q.put(("status", "[%s · %s] %s개 시도%s · %s개/초" %
+                                (_name, _fmt, format(tried, ","), pct, format(int(rate), ","))))
 
-            t0 = time.time()
-            found, tried, dt, rate = E.run_attack(
-                target, cands, total=total, progress_cb=cb, stop_event=self.stop_event)
-            if found:
-                self.found[path] = found
-                self.q.put(("found", (name, found, "%s · %d개 시도 · %.0f초" % (fmt, tried, dt))))
-            elif not self.stop_event.is_set():
-                self.q.put(("line", "[%s] 자동 탐색으로 못 찾음 (힌트를 넣어보세요)." % name))
+                found, tried, dt, rate = E.run_attack(
+                    target, cands, total=total, progress_cb=cb, stop_event=self.stop_event)
+                if found:
+                    self.found[path] = found
+                    self.q.put(("found", (name, found, "%s · %d개 시도 · %.0f초" % (fmt, tried, dt))))
+                elif not self.stop_event.is_set():
+                    self.q.put(("line", "[%s] 자동 탐색으로 못 찾음 (힌트를 넣어보세요)." % name))
         self.q.put(("done", None))
 
     def save(self):
@@ -167,7 +251,8 @@ class App:
             base, ext = os.path.splitext(name)
             out = os.path.join(outdir, base + "_복호화" + ext)
             try:
-                E.open_target(path).decrypt_to(pw, out)
+                with E.open_target(path) as target:
+                    target.decrypt_to(pw, out)
                 ok += 1
             except Exception as ex:
                 fail.append("%s: %s" % (name, ex))
@@ -221,6 +306,7 @@ class App:
                     name, pw, info = data
                     self._append("✅ [%s] 암호: %s   (%s)" % (name, pw, info))
                     self.savebtn.config(state="normal")
+                    self.copybtn.config(state="normal")
                 elif kind == "line":
                     self._append(data)
                 elif kind == "done":

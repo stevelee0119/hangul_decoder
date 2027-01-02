@@ -63,3 +63,19 @@ test("요약정보에서 수정일·생성일을 한국시간으로 뽑는다", 
   assert.deepStrictEqual(dates(summary(0n, 0n)), []);
   for (let n = 0; n < good.length; n++) dates(good.slice(0, n));
 });
+
+test("6.8MB 초과 대용량 OLE(DIFAT) 쓰기→읽기 왕복 무결성", () => {
+  const big = new Uint8Array(7_200_000);
+  for (let i = 0; i < big.length; i += 4093) big[i] = (i * 31) & 0xff;
+  const small = new Uint8Array([1, 2, 3, 4, 5]);
+  const raw = Ole.writeOle([["FileHeader", small], ["BinData/BIN0001.bin", big]]);
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  assert.ok(dv.getUint32(44, true) > 109, "FAT 섹터가 109개를 초과해야 함");
+  assert.ok(dv.getUint32(72, true) >= 1, "DIFAT 섹터가 1개 이상이어야 함");
+  const back = new Map(Ole.readOle(raw));
+  assert.deepStrictEqual(back.get("FileHeader"), small);
+  const got = back.get("BinData/BIN0001.bin");
+  assert.strictEqual(got.length, big.length);
+  for (let i = 0; i < big.length; i += 4093) assert.strictEqual(got[i], big[i]);
+});
+

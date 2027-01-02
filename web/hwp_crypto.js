@@ -158,15 +158,19 @@
     const ft = ve.isDoc === false ? null : 0x10;
     if (ve.scheme === "junorouse") {
       const key = deriveJuno(pw);
-      // 0차(초저가): 첫 블록 → deflate 헤더 선별(BTYPE 0/1/2 유효 블록)
-      if (!screenOk(junoBlock0(key, ve.ct))) return false;
-      // 1차(DocInfo 만): 첫 레코드 0x10/level0
-      if (ve.isDoc !== false && !headOk(partialInflate(junoCfbDecrypt(key, ve.ct)))) return false;
+      if (ve.ct.length >= 16) {
+        // 0차(초저가): 첫 블록 → deflate 헤더 선별(BTYPE 0/1/2 유효 블록)
+        if (!screenOk(junoBlock0(key, ve.ct))) return false;
+        // 1차(DocInfo 만): 첫 레코드 0x10/level0
+        if (ve.isDoc !== false && !headOk(partialInflate(junoCfbDecrypt(key, ve.ct)))) return false;
+      }
       // 2차(확정): 전체 레코드 워크 (ctfull 전체, 비정렬 대응)
       return recordsOk(partialInflate(junoDecFull(key, ve.ctfull)), ft);
     }
-    const inf = partialInflate(decOf(pw, ve.scheme, ve.ct));
-    if (ve.isDoc !== false && !headOk(inf)) return false;
+    if (ve.ct.length > 0) {
+      const inf = partialInflate(decOf(pw, ve.scheme, ve.ct));
+      if (ve.isDoc !== false && !headOk(inf)) return false;
+    }
     const full = partialInflate(decOf(pw, ve.scheme, ve.ctfull));
     return recordsOk(full, ft);
   }

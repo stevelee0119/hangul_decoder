@@ -10,6 +10,7 @@ MINICUTOFF = 4096
 FREESECT = 0xFFFFFFFF
 ENDOFCHAIN = 0xFFFFFFFE
 FATSECT = 0xFFFFFFFD
+DIFSECT = 0xFFFFFFFC
 NOSTREAM = 0xFFFFFFFF
 
 
@@ -172,33 +173,35 @@ def write_ole(streams, out_path, root_clsid=b"\x00" * 16, storage_times=None):
     dirfirst, dirn = alloc_chain(dir_bytes_len)
     dir_start = dirfirst
 
-    # FAT 자체가 차지할 섹터 수를 수렴 계산 (FAT 섹터도 FAT 에 FATSECT 로 표시).
+    # FAT·DIFAT 섹터 수를 수렴 계산 (FAT 섹터는 FATSECT, DIFAT 섹터는 DIFSECT 로 FAT 에 표시).
     n_data_sectors = len(fat)
 
-    def compute_fat_sectors(data_sectors):
+    def compute_fat_difat(data_sectors):
         nfs = 1
         while True:
-            total = data_sectors + nfs
+            ndf = 0 if nfs <= 109 else (nfs - 109 + 126) // 127
+            total = data_sectors + nfs + ndf
             need = (total + 127) // 128  # 128 엔트리/FAT섹터
             if need <= nfs:
-                return nfs
+                return nfs, ndf
             nfs = need
 
-    n_fat_sectors = compute_fat_sectors(n_data_sectors)
-    # DIFAT 미구현: 헤더 내 109개 FAT 섹터만 지원(약 6.8MB). 초과 시 손상 파일 대신 명확히 중단.
-    if n_fat_sectors > 109:
-        raise ValueError(
-            "복호화 결과가 너무 큽니다(약 6.8MB 초과). 이미지가 많은 문서는 현재 "
-            "OLE 작성기(DIFAT 미구현)로 재작성할 수 없습니다. 복구한 암호로 원본을 직접 여세요.")
-    # FAT 섹터들을 데이터 섹터 뒤에 배치하고 FATSECT 표시
+    n_fat_sectors, n_difat_sectors = compute_fat_difat(n_data_sectors)
+    # FAT 섹터 → DIFAT 섹터 순으로 데이터 섹터 뒤에 배치
     fat_sector_ids = list(range(n_data_sectors, n_data_sectors + n_fat_sectors))
-    # FAT 배열을 확장: 데이터 섹터(이미 fat에 있음) + FAT 섹터 자리
+    difat_sector_ids = list(range(n_data_sectors + n_fat_sectors,
+                                  n_data_sectors + n_fat_sectors + n_difat_sectors))
+    # FAT 배열을 확장: 데이터 섹터(이미 fat에 있음) + FAT 섹터 + DIFAT 섹터
     for sid in fat_sector_ids:
         while len(fat) <= sid:
             fat.append(FREESECT)
         fat[sid] = FATSECT
+    for sid in difat_sector_ids:
+        while len(fat) <= sid:
+            fat.append(FREESECT)
+        fat[sid] = DIFSECT
     # FAT 배열 길이를 128 배수로 패딩
-    total_sectors = n_data_sectors + n_fat_sectors
+    total_sectors = n_data_sectors + n_fat_sectors + n_difat_sectors
     while len(fat) < total_sectors:
         fat.append(FREESECT)
     while len(fat) % 128 != 0:
@@ -253,8 +256,16 @@ def write_ole(streams, out_path, root_clsid=b"\x00" * 16, storage_times=None):
     for i, sid in enumerate(fat_sector_ids):
         put_sector(sid, fat_bytes[i * SECTOR:(i + 1) * SECTOR])
 
+    # DIFAT 섹터 내용 기록 (109개 초과 FAT 섹터 ID 체인)
+    for k, dsid in enumerate(difat_sector_ids):
+        chunk = fat_sector_ids[109 + k * 127:109 + (k + 1) * 127]
+        chunk += [FREESECT] * (127 - len(chunk))
+        nxt = difat_sector_ids[k + 1] if k + 1 < n_difat_sectors else ENDOFCHAIN
+        put_sector(dsid, struct.pack("<128I", *(chunk + [nxt])))
+
     # --- 헤더 ---
-    difat = fat_sector_ids + [FREESECT] * (109 - len(fat_sector_ids))
+    difat = fat_sector_ids[:109] + [FREESECT] * max(0, 109 - len(fat_sector_ids))
+    first_difat = difat_sector_ids[0] if n_difat_sectors > 0 else ENDOFCHAIN
     header = struct.pack(
         "<8s16sHHHHH6xIIIIIIIII",
         b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
@@ -268,8 +279,8 @@ def write_ole(streams, out_path, root_clsid=b"\x00" * 16, storage_times=None):
         MINICUTOFF,
         minifat_start,
         n_minifat_sectors,
-        ENDOFCHAIN,  # first DIFAT sector
-        0,           # num DIFAT sectors
+        first_difat,
+        n_difat_sectors,
     )
     header += b"".join(struct.pack("<I", x) for x in difat)
     assert len(header) == SECTOR, len(header)

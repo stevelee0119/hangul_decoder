@@ -9,28 +9,30 @@ HWP / HWPX 문서 열기암호(open password) 복구 도구
 
 현재 지원 범위
 --------------
-  * HWPX (.hwpx)  : ODF 표준 암호화 (SHA-256 -> PBKDF2-HMAC-SHA1 -> AES-256-CBC). [검증 완료]
-  * HWP  (.hwp)   : 자리만 마련됨. PC/모바일 한글의 암호화 방식 확정 후 연결 예정.
+  * HWPX (.hwpx)     : ODF 표준 암호화 (SHA-256 -> PBKDF2-HMAC-SHA1 -> AES-256-CBC)
+  * PC HWP (.hwp)    : EncryptVersion 4 — junorouse SHA-1 KDF + AES-128 1비트 CFB
+  * 모바일 HWP (.hwp): EncryptVersion 0 — 커스텀 KDF + DES-ECB
 
 공격 모드
 ---------
+  --auto   자동 탐색 (문서 정보 힌트·고확률·한글 사전·날짜·숫자·무차별)
+  --words  후보 단어 패턴 탐색 (두벌식 한글 변환·연도·생일·숫자·특수 조합)
   --dict   사전 공격 (단어 목록 파일)
   --rules  사전 단어 변형 규칙 적용 (접미사/대소문자/리트)
   --mask   마스크 공격 (?l 소문자 ?u 대문자 ?d 숫자 ?s 특수 ?a 전체)
   --brute  무차별 공격 (문자셋 + 길이 범위)
-  --try    후보 암호 직접 지정 (쉼표 구분)
+  --try    후보 암호 직접 지정 (쉼표 구분, 항상 최우선 시도)
 
 사용 예
 -------
-  python hwp_recover.py secret.hwpx --dict words.txt --rules
+  python hwp_recover.py secret.hwp --auto --out recovered.hwp
+  python hwp_recover.py secret.hwp --words "홍길동,인사과,2024"
   python hwp_recover.py secret.hwpx --mask "?d?d?d?d?d?d"
-  python hwp_recover.py secret.hwpx --brute --charset ld --min 1 --max 6
   python hwp_recover.py secret.hwpx --try "test1234,qjqan" --out recovered.hwpx
 
-의존성: Python 3.8+ 와 다음 중 하나 (AES용)
-  - cryptography      (pip install cryptography)   또는
-  - pycryptodome      (pip install pycryptodome)
-  나머지(zlib, hashlib, multiprocessing)는 표준 라이브러리입니다.
+의존성: Python 3.8+
+  - cryptography / pycryptodome (AES, 모바일 DES)
+  - olefile (.hwp OLE2 읽기)
 """
 
 import argparse
@@ -203,7 +205,21 @@ class HwpxTarget:
     def __init__(self, path):
         self.path = path
         self.zf = zipfile.ZipFile(path)
-        self._parse_manifest()
+        try:
+            self._parse_manifest()
+        except Exception:
+            self.zf.close()
+            raise
+
+    def close(self):
+        if getattr(self, "zf", None) is not None:
+            self.zf.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     def _parse_manifest(self):
         try:
@@ -255,6 +271,7 @@ class HwpxTarget:
 
     def decrypt_to(self, pw, out_path):
         """찾은 암호로 전체 복호화 -> 암호 없는 HWPX 작성."""
+        ET.register_namespace("manifest", _ODF_NS["odf"])
         root = ET.fromstring(self.zf.read("META-INF/manifest.xml"))
 
         def decrypt_entry(name):
@@ -271,8 +288,10 @@ class HwpxTarget:
                 fe.remove(ed)
         new_manifest = ET.tostring(root, encoding="UTF-8", xml_declaration=True)
 
+        infos = self.zf.infolist()
+        ordered = [zi for zi in infos if zi.filename == "mimetype"] + [zi for zi in infos if zi.filename != "mimetype"]
         with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zo:
-            for zi in self.zf.infolist():
+            for zi in ordered:
                 n = zi.filename
                 if n == "META-INF/manifest.xml":
                     data = new_manifest
@@ -287,7 +306,7 @@ class HwpxTarget:
 
 
 # ==========================================================================
-# HWP (OLE/CFB) 대상 — 스키마 자리만 마련 (암호화 방식 확정 후 연결)
+# HWP (OLE/CFB) 대상 — PC junorouse (EncryptVersion 4) + 모바일 DES (0)
 # ==========================================================================
 class HwpTarget:
     """HWP(바이너리) 열기암호 복구.
@@ -305,33 +324,47 @@ class HwpTarget:
             raise RuntimeError("olefile 이 필요합니다: pip install olefile")
         self.path = path
         self.ole = olefile.OleFileIO(path)
-        names = ["/".join(s) for s in self.ole.listdir()]
-        fh = self.ole.openstream("FileHeader").read()
-        flags = struct.unpack("<I", fh[36:40])[0]
-        enc_version = struct.unpack("<I", fh[44:48])[0]
-        if not ((flags >> 1) & 1):
-            raise ValueError("이 .hwp에는 열기암호가 설정되어 있지 않습니다.")
-        if (flags >> 2) & 1:
-            raise ValueError("배포용 문서(인쇄/편집 제한)입니다 — 열기암호가 아니라 다른 처리 대상입니다.")
-        if "DocInfo" not in names:
-            raise ValueError("DocInfo 스트림이 없습니다 (손상되었거나 지원하지 않는 형식).")
-        # 방식 판별: EncryptVersion 4 = PC junorouse, 0 = 모바일 DES.
-        # 1/2/3 = 구형(한글 2.5~3.0) 방식으로 본 도구가 지원하지 않음 → 명확히 안내.
-        # 0 = 모바일 DES, 4 = PC junorouse. 그 외는 모두 미지원(구형/미래 버전 오분류 방지).
-        if enc_version not in (0, 4):
-            raise ValueError(
-                "지원하지 않는 암호화 방식입니다(EncryptVersion %d). 0(모바일)·4(PC)만 지원합니다."
-                % enc_version)
-        self.scheme = "junorouse" if enc_version == 4 else "mobile_des"
-        self.format_name = "HWP(PC)" if self.scheme == "junorouse" else "HWP(모바일)"
-        self.vt = "DocInfo"
-        self._di = self.ole.openstream("DocInfo").read()
-        if len(self._di) < 128:
-            for n in names:
-                if n.startswith("BodyText/"):
-                    self.vt = n
-                    self._di = self.ole.openstream(n).read()
-                    break
+        try:
+            names = ["/".join(s) for s in self.ole.listdir()]
+            fh = self.ole.openstream("FileHeader").read()
+            flags = struct.unpack("<I", fh[36:40])[0]
+            enc_version = struct.unpack("<I", fh[44:48])[0]
+            if not ((flags >> 1) & 1):
+                raise ValueError("이 .hwp에는 열기암호가 설정되어 있지 않습니다.")
+            if (flags >> 2) & 1:
+                raise ValueError("배포용 문서(인쇄/편집 제한)입니다 — 열기암호가 아니라 다른 처리 대상입니다.")
+            if "DocInfo" not in names:
+                raise ValueError("DocInfo 스트림이 없습니다 (손상되었거나 지원하지 않는 형식).")
+            # 방식 판별: EncryptVersion 4 = PC junorouse, 0 = 모바일 DES.
+            # 1/2/3 = 구형(한글 2.5~3.0) 방식으로 본 도구가 지원하지 않음 → 명확히 안내.
+            # 0 = 모바일 DES, 4 = PC junorouse. 그 외는 모두 미지원(구형/미래 버전 오분류 방지).
+            if enc_version not in (0, 4):
+                raise ValueError(
+                    "지원하지 않는 암호화 방식입니다(EncryptVersion %d). 0(모바일)·4(PC)만 지원합니다."
+                    % enc_version)
+            self.scheme = "junorouse" if enc_version == 4 else "mobile_des"
+            self.format_name = "HWP(PC)" if self.scheme == "junorouse" else "HWP(모바일)"
+            self.vt = "DocInfo"
+            self._di = self.ole.openstream("DocInfo").read()
+            if len(self._di) < 128:
+                for n in names:
+                    if n.startswith("BodyText/"):
+                        self.vt = n
+                        self._di = self.ole.openstream(n).read()
+                        break
+        except Exception:
+            self.ole.close()
+            raise
+
+    def close(self):
+        if getattr(self, "ole", None) is not None:
+            self.ole.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     _MAGIC = bytes.fromhex("38a4ce59")
 
@@ -399,27 +432,19 @@ class HwpTarget:
     @staticmethod
     def verify(pw, p):
         # 1차(빠름): 앞부분 복호화 → DocInfo 첫 레코드 0x10/level0 확인
-        try:
-            inf = zlib.decompressobj(-15).decompress(HwpTarget._decrypt(pw, p["scheme"], p["ct"]))
-        except Exception:
-            return False
-        if p.get("is_doc", True):
-            if not HwpTarget._head_ok(inf):
-                return False
-            # 2차(확정): 전체 DocInfo 레코드 워크 — 오탐 제거
+        if p["ct"]:
             try:
-                full = zlib.decompressobj(-15).decompress(HwpTarget._decrypt(pw, p["scheme"], p["ctfull"]))
+                inf = zlib.decompressobj(-15).decompress(HwpTarget._decrypt(pw, p["scheme"], p["ct"]))
             except Exception:
                 return False
-            return HwpTarget._records_ok(full, first_tag=0x10)
-        # BodyText 폴백: 레코드 워크(첫 태그 제약 없음)
+            if p.get("is_doc", True) and not HwpTarget._head_ok(inf):
+                return False
+        # 2차(확정): 전체 레코드 워크 — 오탐 제거
         try:
             full = zlib.decompressobj(-15).decompress(HwpTarget._decrypt(pw, p["scheme"], p["ctfull"]))
         except Exception:
             return False
-        return HwpTarget._records_ok(full, first_tag=None)
-
-    _MAGIC = bytes.fromhex("38a4ce59")
+        return HwpTarget._records_ok(full, first_tag=0x10 if p.get("is_doc", True) else None)
 
     def decrypt_to(self, pw, out_path):
         """암호를 제거한 .hwp 생성(OLE 재작성)."""
@@ -525,7 +550,7 @@ _MASK_TOKENS = {
 # 사전 변형 규칙에서 쓰는 접미사/접두사
 _RULE_SUFFIXES = [
     "", "1", "12", "123", "1234", "12345", "!", "@", "#", "00", "01", "007",
-    "2023", "2024", "2025", "2026", "!@#", "1!", "123!",
+    "2023", "2024", "2025", "2026", "2027", "!@#", "1!", "123!",
 ]
 
 
@@ -591,7 +616,7 @@ def gen_brute(charset_spec, lo, hi):
 # ---- 후보 단어 + 비밀번호 패턴 엔진 ----
 _PSPEC = "!@#.*~$&"
 _PLIGHT = ["", "!", "@", "#", ".", "1", "2", "3", "123", "1234", "12", "00", "01",
-           "007", "!@#", "2023", "2024", "2025", "2026", "!!"]
+           "007", "!@#", "2023", "2024", "2025", "2026", "2027", "!!"]
 
 # 특수문자 1~2개 조합 (예: wjsqkf!, dkssud!@) — 한국에서 흔한 "단어+특수" 패턴
 _SPEC_SET = "!@#$%^&*~."
@@ -918,7 +943,7 @@ def gen_words(words):
             yield b + s
     # 2) 단어 + 연도(+특수)
     for b in B:
-        for y in range(1970, 2027):
+        for y in range(1970, 2028):
             yield b + str(y)
             for s in _PSPEC:
                 yield b + str(y) + s
@@ -938,7 +963,7 @@ def gen_words(words):
             yield b + dd + "!"
     # 5) 숫자/연도 + 단어
     for b in B:
-        for y in range(1990, 2027):
+        for y in range(1990, 2028):
             yield str(y) + b
         for n in range(10000):
             yield "%04d" % n + b
@@ -974,10 +999,10 @@ def count_words(words):
     nb = len(_base_words(words)) or 1
     per = (len(_PLIGHT)
            + len(_SPEC_COMBOS)
-           + 57 * (1 + len(_PSPEC))
+           + 58 * (1 + len(_PSPEC))
            + 12 * 31 * (1 + len(_PSPEC))
            + 10000 * 2
-           + (37 + 10000)
+           + (38 + 10000)
            + nb * 4
            + 100 * 12 * 31
            + 56 * 12 * 31
@@ -996,9 +1021,9 @@ _COMMON = [
     "1q2w3e4r5t", "qazwsx", "1qaz2wsx", "abc123", "abc1234", "abcd1234", "a1234567",
     "letmein", "welcome", "welcome1", "master", "secret", "iloveyou", "hancom", "hwp",
     "hwp1234", "computer", "samsung", "naver", "kakao", "korea", "seoul", "2020", "2021",
-    "2022", "2023", "2024", "2025", "2026", "2024!", "2025!", "aaaa", "aaaaaa",
-    "aaaaaaaa", "a1b2c3d4", "qwer1234", "changeme", "default", "office", "document",
-    "report", "unlock",
+    "2022", "2023", "2024", "2025", "2026", "2027", "2024!", "2025!", "2026!", "2027!",
+    "aaaa", "aaaaaa", "aaaaaaaa", "a1b2c3d4", "qwer1234", "changeme", "default", "office",
+    "document", "report", "unlock",
     # NordPass 2025 한국 상위 + 유출 데이터 상위 (근거: NordPass/세계일보 보도)
     "1111111", "a123456789", "1q2w3e4r5t6y", "qwerty1234", "123qwe", "asd123",
     "7777777", "123456a", "qwe123", "test1",
@@ -1091,7 +1116,7 @@ def gen_ko_common():
 
 # 한글 상용어 사전 (wordfreq 빈도 데이터, 순수 한글 2~4음절) — 자동모드 광역 커버용
 _KO_DICT_SUF = ["", "1", "12", "123", "1234", "12345", "!", "1!", "2!",
-                "00", "01", "123!", "1234!", "2023", "2024", "2025", "2026"]
+                "00", "01", "123!", "1234!", "2023", "2024", "2025", "2026", "2027"]
 
 
 def _load_ko_dict():
@@ -1213,25 +1238,37 @@ def _chunked(iterable, size):
 
 
 # --------------------------------------------------------------------------
-# junorouse C 가속 (libjuno.so, 있으면 자동 사용)
+# junorouse C 가속 (libjuno.so / .dll / .dylib, 있으면 자동 사용)
 # --------------------------------------------------------------------------
 _JUNO = None
 try:
     import ctypes as _ct
 
-    _juno_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "native", "libjuno.so")
-    if os.path.exists(_juno_path):
-        _JUNO = _ct.CDLL(_juno_path)
-        _JUNO.juno_scan.restype = _ct.c_int
-        _JUNO.juno_scan.argtypes = [_ct.c_char_p, _ct.c_int, _ct.c_char_p,
-                                    _ct.c_int, _ct.c_char_p, _ct.c_char_p]
+    _juno_names = (
+        ("libjuno.dll",) if sys.platform.startswith("win")
+        else ("libjuno.dylib", "libjuno.so") if sys.platform == "darwin"
+        else ("libjuno.so",)
+    )
+    _juno_bases = [os.path.dirname(os.path.abspath(__file__))]
+    if getattr(sys, "_MEIPASS", None):
+        _juno_bases.insert(0, sys._MEIPASS)
+    for _base in _juno_bases:
+        for _nm in _juno_names:
+            _juno_path = os.path.join(_base, "native", _nm)
+            if os.path.exists(_juno_path):
+                _JUNO = _ct.CDLL(_juno_path)
+                _JUNO.juno_scan.restype = _ct.c_int
+                _JUNO.juno_scan.argtypes = [_ct.c_char_p, _ct.c_int, _ct.c_char_p,
+                                            _ct.c_int, _ct.c_char_p, _ct.c_char_p]
+                break
+        if _JUNO is not None:
+            break
 except Exception:
     _JUNO = None
 
 
 def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_event=None):
-    """libjuno.so 로 junorouse 를 대량 스캔. C(스레드, GIL 해제) 로 CFB 복호화 후
+    """libjuno 로 junorouse 를 대량 스캔. C(스레드, GIL 해제) 로 CFB 복호화 후
     필터 통과분만 파이썬이 inflate 로 최종 확인한다."""
     import threading
     params = target.verify_params()
@@ -1253,7 +1290,6 @@ def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_
         for i, pw in enumerate(batch):
             keys[i * 16:i * 16 + 16] = _hwp_derive_key(pw)
         # 워커별로 구간을 나눠 각자 버퍼로 스캔 (버퍼 공유 없음)
-        parts = []
         step = (n + workers - 1) // workers
         results = [None] * workers
 
@@ -1316,13 +1352,16 @@ def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_
     return found, tried, dt, rate
 
 
-def run_attack(target, candidates, total=None, workers=None, chunk=500,
+def run_attack(target, candidates, total=None, workers=None, chunk=None,
                progress_cb=None, stop_event=None):
     params = target.verify_params()
-    # PC junorouse + C 라이브러리 → 고속 경로
-    if params.get("scheme") == "junorouse" and _JUNO is not None:
+    # PC junorouse + C 라이브러리 → 고속 경로 (ct >= 16B 일 때만)
+    if params.get("scheme") == "junorouse" and _JUNO is not None and len(params.get("ct", b"")) >= 16:
         return _juno_fast_crack(target, candidates, total, workers,
                                 progress_cb=progress_cb, stop_event=stop_event)
+    if chunk is None:
+        scheme = params.get("scheme")
+        chunk = 32 if scheme == "junorouse" else (500 if scheme == "mobile_des" else 64)
     verify = target.verify
     workers = workers or max(1, cpu_count())
     start = time.time()
@@ -1337,6 +1376,7 @@ def run_attack(target, candidates, total=None, workers=None, chunk=500,
             _progress(tried, total, start)
 
     if workers == 1:
+        report_every = max(1, min(2000, chunk * 4))
         for pw in candidates:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -1344,7 +1384,7 @@ def run_attack(target, candidates, total=None, workers=None, chunk=500,
             if verify(pw, params):
                 found = pw
                 break
-            if tried % 2000 == 0:
+            if tried % report_every == 0:
                 _report()
     else:
         with Pool(workers, initializer=_worker_init, initargs=(params, verify)) as pool:
@@ -1393,24 +1433,20 @@ def _fmt_eta(sec):
 # CLI
 # ==========================================================================
 def build_candidates(args, target=None):
-    """선택된 공격 모드들을 하나의 후보 스트림으로 연결."""
+    """선택된 공격 모드들을 하나의 후보 스트림으로 연결.
+    우선순위: --try(직접 지정) → 문서 정보(로그온명·날짜) → --words/자동 힌트 →
+    --dict → --mask → --brute → --auto.
+    """
     total = 0
     gens = []
+
+    # 1) 사용자가 --try 로 직접 지정한 후보는 항상 최우선
     if args.__dict__.get("try"):
         vals = list(gen_try(args.__dict__["try"]))
         gens.append(iter(vals))
         total += len(vals)
-    if args.dict:
-        gens.append(gen_dict(args.dict, rules=args.rules))
-        total = None  # 규칙 적용 시 정확한 수 추정 생략
-    if args.mask:
-        gens.append(gen_mask(args.mask))
-        c = count_space("mask", mask=args.mask)
-        total = (total + c) if (total is not None and not args.dict) else None
-    if args.brute:
-        gens.append(gen_brute(args.charset, args.min, args.max))
-        c = count_space("brute", charset=args.charset, lo=args.min, hi=args.max)
-        total = (total + c) if (total is not None and not args.dict) else None
+
+    # 2) 단어 힌트 + 메타데이터 자동 힌트 수집
     words, users, dates = [], [], []
     if args.words:
         words += args.words.replace(",", " ").split()
@@ -1426,14 +1462,29 @@ def build_candidates(args, target=None):
         if meta:
             print("[*] 자동 힌트(파일명·메타데이터): %s" % ", ".join(meta[:10]) + (" …" if len(meta) > 10 else ""))
             words += [w for w in meta if w not in words]
-    if words:
-        # 패턴 조합은 가장 먼저 (적중률 높음)
-        gens.insert(0, gen_words(words))
-        c = count_words(words)
-        total = (total + c) if (total is not None and not args.dict) else None
     if users or dates:
         print("[*] 문서 정보 우선 후보: 로그온명 %s / 날짜 %s" % (", ".join(users) or "없음", ", ".join(dates) or "없음"))
-        gens.insert(0, gen_doc_meta(users, dates))
+        meta_cands = list(gen_doc_meta(users, dates))
+        gens.append(iter(meta_cands))
+        if total is not None:
+            total += len(meta_cands)
+    if words:
+        gens.append(gen_words(words))
+        c = count_words(words)
+        total = (total + c) if (total is not None and not args.dict) else None
+
+    # 3) 사전·마스크·무차별·자동
+    if args.dict:
+        gens.append(gen_dict(args.dict, rules=args.rules))
+        total = None  # 규칙 적용 시 정확한 수 추정 생략
+    if args.mask:
+        gens.append(gen_mask(args.mask))
+        c = count_space("mask", mask=args.mask)
+        total = (total + c) if (total is not None and not args.dict) else None
+    if args.brute:
+        gens.append(gen_brute(args.charset, args.min, args.max))
+        c = count_space("brute", charset=args.charset, lo=args.min, hi=args.max)
+        total = (total + c) if (total is not None and not args.dict) else None
     if args.auto:
         gens.append(gen_auto())
         total = None  # 자동 모드는 개방형이라 총량 미상
@@ -1502,32 +1553,33 @@ def main():
         print("[!] 파일 열기 실패: %s" % e)
         sys.exit(2)
 
-    print("[*] 형식: %s" % target.format_name)
-    print("[*] 암호화 검증 항목: %s" % getattr(target, "vt", "?"))
+    with target:
+        print("[*] 형식: %s" % target.format_name)
+        print("[*] 암호화 검증 항목: %s" % getattr(target, "vt", "?"))
 
-    candidates, total = build_candidates(args, target)
-    workers = args.workers or max(1, cpu_count())
-    print("[*] 코어: %d  탐색공간: %s" % (workers, total if total else "미상"))
-    print("[*] 공격 시작...")
+        candidates, total = build_candidates(args, target)
+        workers = args.workers or max(1, cpu_count())
+        print("[*] 코어: %d  탐색공간: %s" % (workers, total if total else "미상"))
+        print("[*] 공격 시작...")
 
-    found, tried, dt, rate = run_attack(target, candidates, total=total, workers=workers)
-    sys.stderr.write("\n")
+        found, tried, dt, rate = run_attack(target, candidates, total=total, workers=workers)
+        sys.stderr.write("\n")
 
-    if found is None:
-        print("[-] 실패: 후보 안에서 암호를 찾지 못했습니다. (%d개 시도, %.1f초)" % (tried, dt))
+        if found is None:
+            print("[-] 실패: 후보 안에서 암호를 찾지 못했습니다. (%d개 시도, %.1f초)" % (tried, dt))
+            if args.timeline:
+                _save_timeline(args.file, None, args.timeline)
+            sys.exit(1)
+
+        print("[+] 암호 발견: %r  (%d개 시도, %.1f초, %.0f개/초)" % (found, tried, dt, rate))
+        if args.out:
+            try:
+                target.decrypt_to(found, args.out)
+                print("[+] 복호화 완료 -> %s" % args.out)
+            except Exception as e:
+                print("[!] 복호화 중 오류: %s" % e)
         if args.timeline:
-            _save_timeline(args.file, None, args.timeline)
-        sys.exit(1)
-
-    print("[+] 암호 발견: %r  (%d개 시도, %.1f초, %.0f개/초)" % (found, tried, dt, rate))
-    if args.out:
-        try:
-            target.decrypt_to(found, args.out)
-            print("[+] 복호화 완료 -> %s" % args.out)
-        except Exception as e:
-            print("[!] 복호화 중 오류: %s" % e)
-    if args.timeline:
-        _save_timeline(args.file, found, args.timeline)
+            _save_timeline(args.file, found, args.timeline)
 
 
 if __name__ == "__main__":

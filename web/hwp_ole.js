@@ -2,7 +2,7 @@
 (function (root) {
   "use strict";
   const SEC = 512, MINI = 64, CUTOFF = 4096;
-  const ENDOFCHAIN = 0xFFFFFFFE, FREESECT = 0xFFFFFFFF, FATSECT = 0xFFFFFFFD, NOSTREAM = 0xFFFFFFFF;
+  const ENDOFCHAIN = 0xFFFFFFFE, FREESECT = 0xFFFFFFFF, FATSECT = 0xFFFFFFFD, DIFSECT = 0xFFFFFFFC, NOSTREAM = 0xFFFFFFFF;
 
   const STORAGES = new Set(["Root Entry", "BodyText", "BinData", "DocOptions", "Scripts", "XMLTemplate", "DocHistory", "ViewText"]);
 
@@ -16,14 +16,15 @@
     const nFat = u32(44), dirStart = u32(48), miniCutoff = u32(56) || CUTOFF;
     const miniFatStart = u32(60), nMiniFat = u32(64);
     let difatStart = u32(68), nDifat = u32(72);
-    // DIFAT (header 109 + extra sectors)
+    // DIFAT (header 109 + extra sectors; 섹터당 (SEC/4 - 1)개 + 마지막 4B 다음 포인터)
     const fatSecs = [];
     for (let i = 0; i < 109; i++) { const s = u32(76 + i * 4); if (s !== FREESECT && s !== ENDOFCHAIN) fatSecs.push(s); }
-    let ds = difatStart;
-    while (ds !== ENDOFCHAIN && ds !== FREESECT && fatSecs.length < nFat + 1000) {
+    const perDifat = (SEC / 4) - 1;
+    let ds = difatStart, dGuard = 0;
+    while (ds !== ENDOFCHAIN && ds !== FREESECT && fatSecs.length < nFat + 1000 && dGuard++ < nDifat + 64) {
       const base = (ds + 1) * SEC;
-      for (let i = 0; i < 127; i++) { const s = dv.getUint32(base + i * 4, true); if (s !== FREESECT && s !== ENDOFCHAIN) fatSecs.push(s); }
-      ds = dv.getUint32(base + 127 * 4, true);
+      for (let i = 0; i < perDifat; i++) { const s = dv.getUint32(base + i * 4, true); if (s !== FREESECT && s !== ENDOFCHAIN) fatSecs.push(s); }
+      ds = dv.getUint32(base + perDifat * 4, true);
     }
     const sector = (id) => u.subarray((id + 1) * SEC, (id + 2) * SEC);
     // FAT
@@ -122,12 +123,22 @@
     const [dirStart] = alloc(nDir * SEC);
 
     const nData = fat.length;
-    function computeFatSectors(d) { let nfs = 1; for (;;) { const total = d + nfs; const need = Math.ceil(total / 128); if (need <= nfs) return nfs; nfs = need; } }
-    const nFatSec = computeFatSectors(nData);
-    if (nFatSec > 109) throw new Error("복호화 결과가 약 6.8MB를 초과합니다(DIFAT 미구현). 복구한 암호로 원본을 직접 여세요.");
+    function computeFatDifat(d) {
+      let nfs = 1;
+      for (;;) {
+        const ndf = nfs <= 109 ? 0 : Math.ceil((nfs - 109) / 127);
+        const total = d + nfs + ndf;
+        const need = Math.ceil(total / 128);
+        if (need <= nfs) return [nfs, ndf];
+        nfs = need;
+      }
+    }
+    const [nFatSec, nDifatSec] = computeFatDifat(nData);
     const fatSectorIds = []; for (let i = 0; i < nFatSec; i++) fatSectorIds.push(nData + i);
+    const difatSectorIds = []; for (let i = 0; i < nDifatSec; i++) difatSectorIds.push(nData + nFatSec + i);
     for (const sid of fatSectorIds) { while (fat.length <= sid) fat.push(FREESECT); fat[sid] = FATSECT; }
-    const total = nData + nFatSec; while (fat.length < total) fat.push(FREESECT); while (fat.length % 128 !== 0) fat.push(FREESECT);
+    for (const sid of difatSectorIds) { while (fat.length <= sid) fat.push(FREESECT); fat[sid] = DIFSECT; }
+    const total = nData + nFatSec + nDifatSec; while (fat.length < total) fat.push(FREESECT); while (fat.length % 128 !== 0) fat.push(FREESECT);
 
     // dir tree
     for (const st of all) if (st.type === 1 || st.type === 5) st.child = buildTree(st.children);
@@ -153,6 +164,16 @@
     // fat sectors
     const fatBytes = u32arrToBytes(fat, 0);
     fatSectorIds.forEach((sid, i) => dataArea.set(fatBytes.subarray(i * SEC, i * SEC + SEC), sid * SEC));
+    // difat sectors (109개 초과 FAT 섹터 ID 체인)
+    for (let k = 0; k < nDifatSec; k++) {
+      const dsec = new Uint8Array(SEC), dv2 = new DataView(dsec.buffer);
+      for (let i = 0; i < 127; i++) {
+        const idx = 109 + k * 127 + i;
+        dv2.setUint32(i * 4, idx < fatSectorIds.length ? fatSectorIds[idx] : FREESECT, true);
+      }
+      dv2.setUint32(127 * 4, k + 1 < nDifatSec ? difatSectorIds[k + 1] : ENDOFCHAIN, true);
+      dataArea.set(dsec, difatSectorIds[k] * SEC);
+    }
 
     // header
     const header = new Uint8Array(SEC); const hv = new DataView(header.buffer);
@@ -161,7 +182,7 @@
     hv.setUint16(30, 0x0009, true); hv.setUint16(32, 0x0006, true);
     hv.setUint32(44, nFatSec, true); hv.setUint32(48, dirStart, true);
     hv.setUint32(56, CUTOFF, true); hv.setUint32(60, minifatStart >>> 0, true); hv.setUint32(64, nMiniFatSec, true);
-    hv.setUint32(68, ENDOFCHAIN, true); hv.setUint32(72, 0, true);
+    hv.setUint32(68, nDifatSec > 0 ? difatSectorIds[0] : ENDOFCHAIN, true); hv.setUint32(72, nDifatSec, true);
     for (let i = 0; i < 109; i++) hv.setUint32(76 + i * 4, i < fatSectorIds.length ? fatSectorIds[i] : FREESECT, true);
 
     const out = new Uint8Array(SEC + dataArea.length); out.set(header, 0); out.set(dataArea, SEC); return out;

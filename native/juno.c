@@ -71,6 +71,7 @@ static void juno_cfb(const uint8_t key[16], const uint8_t *ct, uint8_t *out, int
  * CFB 는 블록이 연쇄(reg 가 이어짐)되므로 첫 블록은 항상 계산하고, 통과분만 나머지
  * 블록을 이어서 계산한다 → 탈락 후보(대다수)의 AES 연산을 1/8 로 줄인다. */
 static int juno_cfb_screen(const uint8_t key[16], const uint8_t *ct, uint8_t *out, int len) {
+    if (len < 16) return 0;
     __m128i rk[11];
     aes128_expand(key, rk);
     uint8_t reg[16];

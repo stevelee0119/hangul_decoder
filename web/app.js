@@ -93,7 +93,7 @@
   // ---------- 후보 단어 + 비밀번호 패턴 엔진 ----------
   const p2x = (n) => String(n).padStart(2, "0");
   const PSPEC = ["!", "@", "#", ".", "*", "~", "$", "&"];
-  const PLIGHT = ["", "!", "@", "#", ".", "1", "2", "3", "123", "1234", "12", "00", "01", "007", "!@#", "2023", "2024", "2025", "2026", "!!"];
+  const PLIGHT = ["", "!", "@", "#", ".", "1", "2", "3", "123", "1234", "12", "00", "01", "007", "!@#", "2023", "2024", "2025", "2026", "2027", "!!"];
   // 특수문자 1~2개 조합 (한글 2~3자 + !@#$ 등 패턴)
   const SPEC_SET = "!@#$%^&*~.".split("");
   const SPEC_SINGLE = SPEC_SET.slice();
@@ -138,10 +138,10 @@
   const koMixCount = (words) => koMixBases(words).length * 11110 * SPEC_COMBOS.length * KO_MIX_ORDERS.length;
   // 패턴별 생성기 (사람이 실제로 많이 쓰는 구조 순서로)
   function* pSuffix(B) { for (const b of B) for (const s of PLIGHT) yield b + s; }
-  function* pYear(B) { for (const b of B) for (let y = 1970; y <= 2026; y++) { yield b + y; for (const s of PSPEC) yield b + y + s; } }
+  function* pYear(B) { for (const b of B) for (let y = 1970; y <= 2027; y++) { yield b + y; for (const s of PSPEC) yield b + y + s; } }
   function* pMMDD(B) { for (const b of B) for (let m = 1; m <= 12; m++) for (let d = 1; d <= 31; d++) { const md = p2x(m) + p2x(d); yield b + md; for (const s of PSPEC) yield b + md + s; } }
   function* pNum4(B) { for (const b of B) for (let n = 0; n < 1e4; n++) { const d = String(n).padStart(4, "0"); yield b + d; yield b + d + "!"; } }
-  function* pNumWord(B) { for (const b of B) { for (let y = 1990; y <= 2026; y++) yield "" + y + b; for (let n = 0; n < 1e4; n++) yield String(n).padStart(4, "0") + b; } }
+  function* pNumWord(B) { for (const b of B) { for (let y = 1990; y <= 2027; y++) yield "" + y + b; for (let n = 0; n < 1e4; n++) yield String(n).padStart(4, "0") + b; } }
   function* pYYMMDD(B) { for (const b of B) for (let y = 0; y <= 99; y++) for (let m = 1; m <= 12; m++) for (let d = 1; d <= 31; d++) yield b + p2x(y) + p2x(m) + p2x(d); }
   function* pYYYYMMDD(B) { for (const b of B) for (let y = 1960; y <= 2015; y++) for (let m = 1; m <= 12; m++) for (let d = 1; d <= 31; d++) yield b + "" + y + p2x(m) + p2x(d); }
   function* pTwoWord(B) { for (const a of B) for (const b of B) if (a !== b) { yield a + b; yield a + b + "!"; yield a + b + "1"; yield a + "." + b; } }
@@ -151,10 +151,10 @@
     return [
       { label: tag + "단어+접미", g: () => pSuffix(B), n: nb * PLIGHT.length },
       { label: tag + "단어+특수문자(1~2)", g: () => pSpec(B), n: nb * SPEC_COMBOS.length },
-      { label: tag + "단어+연도", g: () => pYear(B), n: nb * 57 * (1 + PSPEC.length) },
+      { label: tag + "단어+연도", g: () => pYear(B), n: nb * 58 * (1 + PSPEC.length) },
       { label: tag + "단어+월일(MMDD)", g: () => pMMDD(B), n: nb * 372 * (1 + PSPEC.length) },
       { label: tag + "단어+4자리숫자", g: () => pNum4(B), n: nb * 1e4 * 2 },
-      { label: tag + "숫자/연도+단어", g: () => pNumWord(B), n: nb * (37 + 1e4) },
+      { label: tag + "숫자/연도+단어", g: () => pNumWord(B), n: nb * (38 + 1e4) },
       { label: tag + "두 단어 조합", g: () => pTwoWord(B), n: nb * nb * 4 },
       { label: tag + "한글+숫자(1~4)+특수(1~2)·자리3종", g: () => pKoMix(words), n: koMixCount(words) },
       { label: tag + "단어+생년월일(YYMMDD)", g: () => pYYMMDD(B), n: nb * 100 * 372 },
@@ -166,7 +166,7 @@
   const BASE_WORDS = ["password", "admin", "test", "hwp", "hancom", "office", "document", "report", "file", "love", "happy", "samsung", "korea", "qwerty", "abc", "master", "welcome"];
 
   const cB = (c, lo, hi) => { let n = 0; for (let x = lo; x <= hi; x++) n += Math.pow(c.length, x); return n; };
-  const COMMON = ["1234","12345","123456","1234567","12345678","123456789","1234567890","0000","00000000","1111","11111111","123123","112233","121212","102030","135790","159753","147258","000000","111111","999999","654321","password","Password","password1","password!","passw0rd","p@ssw0rd","admin","admin123","admin1234","root","guest","user","test","test123","test1234","Test1234","qwerty","qwerty123","qwertyuiop","asdf","asdf1234","asdf1234!","zxcvbnm","1q2w3e","1q2w3e4r","1q2w3e4r5t","qazwsx","1qaz2wsx","abc123","abc1234","abcd1234","a1234567","letmein","welcome","welcome1","master","secret","iloveyou","hancom","hwp","hwp1234","computer","samsung","naver","kakao","korea","seoul","2020","2021","2022","2023","2024","2025","2026","2024!","2025!","aaaa","aaaaaa","aaaaaaaa","a1b2c3d4","qwer1234","changeme","default","office","document","report","unlock","1111111","a123456789","1q2w3e4r5t6y","qwerty1234","123qwe","asd123","7777777","123456a","qwe123","test1"];
+  const COMMON = ["1234","12345","123456","1234567","12345678","123456789","1234567890","0000","00000000","1111","11111111","123123","112233","121212","102030","135790","159753","147258","000000","111111","999999","654321","password","Password","password1","password!","passw0rd","p@ssw0rd","admin","admin123","admin1234","root","guest","user","test","test123","test1234","Test1234","qwerty","qwerty123","qwertyuiop","asdf","asdf1234","asdf1234!","zxcvbnm","1q2w3e","1q2w3e4r","1q2w3e4r5t","qazwsx","1qaz2wsx","abc123","abc1234","abcd1234","a1234567","letmein","welcome","welcome1","master","secret","iloveyou","hancom","hwp","hwp1234","computer","samsung","naver","kakao","korea","seoul","2020","2021","2022","2023","2024","2025","2026","2027","2024!","2025!","2026!","2027!","aaaa","aaaaaa","aaaaaaaa","a1b2c3d4","qwer1234","changeme","default","office","document","report","unlock","1111111","a123456789","1q2w3e4r5t6y","qwerty1234","123qwe","asd123","7777777","123456a","qwe123","test1"];
   // 키보드 워크 (근거: NordPass 2025 한국 순위의 1q2w3e4r·1q2w3e4r5t 등 배열 변형 다수)
   const KEYWALK = ["qwerty","qwertyuiop","qwertyui","qwerasdf","asdfgh","asdfghjkl","asdfjkl","zxcvbn","zxcvbnm","qweasdzxc","qweasd","qazwsx","qazwsxedc","zaq12wsx","zaq1xsw2","1q2w3e","1q2w3e4r","1q2w3e4r5t","1q2w3e4r5t6y","1qaz2wsx","1qaz2wsx3edc","q1w2e3r4","a1s2d3f4","1a2b3c4d","1234qwer","qwer1234","qwer!@#$","!q@w#e$r","1q2w3e4r!","qwert","asdfg","mnbvcxz","poiuytrewq"];
   function* genHiProb() {
@@ -188,7 +188,7 @@
   }
   // 한글 상용어 사전(wordfreq 빈도, 순수 한글 2~4음절) — 힌트 없이도 흔한 한글 암호 커버
   const KO_DICT = (typeof window !== "undefined" && window.KO_DICT) ? window.KO_DICT : [];
-  const KO_DICT_SUF = ["", "1", "12", "123", "1234", "12345", "!", "1!", "2!", "00", "01", "123!", "1234!", "2023", "2024", "2025", "2026"];
+  const KO_DICT_SUF = ["", "1", "12", "123", "1234", "12345", "!", "1!", "2!", "00", "01", "123!", "1234!", "2023", "2024", "2025", "2026", "2027"];
   function* genKoDict() {
     const seed = new Set(KO_COMMON);
     for (const w of KO_DICT) {
@@ -285,9 +285,12 @@
   }
 
   async function applyPassword(pw) {
-    let u = 0;
-    for (const r of files) { if (!isLockable(r) || r.status === "해제됨") { if (r.status === "해제됨") u++; continue; } if (await recVerify(r, pw)) { r.status = "해제됨"; r.pw = pw; u++; } }
-    renderList(); return u;
+    let unlocked = 0;
+    for (const r of files) {
+      if (!isLockable(r) || r.status === "해제됨") continue;
+      if (await recVerify(r, pw)) { r.status = "해제됨"; r.pw = pw; unlocked++; }
+    }
+    renderList(); return unlocked;
   }
 
   // ===== 메타데이터 자동 힌트 추출 (파일명 + OLE SummaryInformation) =====
@@ -349,7 +352,11 @@
         const hw = hintWords();
         const phases = docMetaPhases(t).concat(hw.length ? patternPhases(hw, "") : [], autoPhases());
         const pw = await crackPhases(t, phases);
-        if (stopFlag) break;
+        if (stopFlag) {
+          if (t.status === "찾는중") { t.status = "잠김"; renderList(); }
+          toast("탐색이 중지되었습니다.", "");
+          break;
+        }
         if (pw) { foundPws.push(pw); showFound(pw); const u = await applyPassword(pw); toast("'" + t.name + "' 암호 발견 → 같은 암호로 " + u + "개 해제됨.", "ok"); }
         else { t.status = "자동실패"; renderList(); }
       }
@@ -373,6 +380,7 @@
     function call(w, msg) { return new Promise((res, rej) => { w.onmessage = (ev) => res(ev.data); w.onerror = (e) => rej(e); w.postMessage(msg); }); }
     async function ensure(ve) {
       if (failed) return false;
+      if (!ve.ct || ve.ct.length < 16) return false;
       if (typeof Worker === "undefined" || !window.JUNO_WORKER_SRC || !window.JunoWasm || !window.JunoWasm.available) { failed = true; return false; }
       if (!workers.length) {
         const n = Math.max(1, Math.min((navigator.hardwareConcurrency || 4), 8));
@@ -425,8 +433,10 @@
     }
     const found = await WasmPool.run(nextBatch, (c) => {
       tried += c; const rate = tried / ((performance.now() - t0) / 1000);
-      setProg("[" + shortName(rec.name) + "] 멀티코어(" + WasmPool.workerCount() + ") 탐색 · " + tried.toLocaleString() + " · " + Math.round(rate) + "/초");
-      if (totalN) setBar(Math.min(0.99, tried / totalN));
+      const curPh = phases[Math.min(pi, phases.length - 1)];
+      const phInfo = curPh ? " · " + (Math.min(pi, phases.length - 1) + 1) + "/" + phases.length + " " + curPh.label : "";
+      setProg("[" + shortName(rec.name) + "] 멀티코어(" + WasmPool.workerCount() + ")" + phInfo + " · " + tried.toLocaleString() + " · " + Math.round(rate) + "/초");
+      if (totalN) setBar(Math.min(99, 100 * tried / totalN));
     }, () => stopFlag);
     return found;
   }
@@ -441,7 +451,7 @@
     // 양보해 UI 멈춤("응답 없는 페이지")을 방지한다. HWPX 는 WebCrypto 라 비동기.
     const sync = rec.kind === "hwp";
     // junorouse(.hwp) + WASM 가속: C로 대량 선별, 통과분만 JS 확정 (순수 JS 대비 대폭 빠름)
-    const wasmJuno = rec.kind === "hwp" && rec.hwp && rec.hwp.scheme === "junorouse" && window.JunoWasm && window.JunoWasm.available;
+    const wasmJuno = rec.kind === "hwp" && rec.hwp && rec.hwp.scheme === "junorouse" && rec.hwp.ve.ct.length >= 16 && window.JunoWasm && window.JunoWasm.available;
     const BATCH = wasmJuno ? 600 : (sync ? 24 : (WC ? 300 : 60));
     let totalTried = 0; const t0 = performance.now();
     rec.status = "찾는중"; renderList(); await _tick();
@@ -549,7 +559,7 @@
   function phaseWarn(n, rate) { if (!rate) return ""; const yrs = n / rate / 31557600; return yrs > 1 ? " ⚠ 전체 " + (yrs > 1e6 ? (yrs / 1e6).toExponential(1) + "백만년" : Math.round(yrs).toLocaleString() + "년") + " 규모" : ""; }
   function fmtEta(s) { if (!isFinite(s)) return "—"; s = Math.round(s); if (s < 60) return s + "초"; if (s < 3600) return (s / 60 | 0) + "분"; if (s < 86400) return (s / 3600 | 0) + "시간"; const d = s / 86400; if (d < 365) return Math.round(d) + "일"; const y = d / 365; return y > 1e6 ? (y / 1e6).toExponential(1) + "백만년" : Math.round(y).toLocaleString() + "년"; }
   function showFound(pw) { const box = $("foundBox"); box.style.display = "block"; const list = $("foundList"); if ([...list.children].some((c) => c.dataset.pw === pw)) return; const chip = document.createElement("div"); chip.className = "pwchip"; chip.dataset.pw = pw; const s = document.createElement("span"); s.className = "pwtext"; s.textContent = pw; const b = document.createElement("button"); b.className = "mini ghost"; b.textContent = "복사"; b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(pw); toast("복사됨: " + pw, "ok"); }; chip.appendChild(s); chip.appendChild(b); list.appendChild(chip); }
-  const SC = { "해제됨": "ok", "잠김": "lock", "찾는중": "run", "자동실패": "warn", "암호없음": "warn", "미지원(.hwp)": "warn", "HWPX아님": "err", "오류": "err", "로드중": "" };
+  const SC = { "해제됨": "ok", "잠김": "lock", "찾는중": "run", "자동실패": "warn", "암호없음": "warn", "열기암호 없음": "warn", "배포용 문서": "warn", "미지원(.hwp)": "warn", "HWPX아님": "err", "오류": "err", "오류(.hwp)": "err", "로드중": "" };
   function renderList() {
     const box = $("fileList"); box.innerHTML = ""; if (!files.length) { $("fileListWrap").style.display = "none"; return; } $("fileListWrap").style.display = "";
     files.forEach((r, i) => {
@@ -580,7 +590,9 @@
     $("dlAllBtn").addEventListener("click", downloadAll);
     $("tlSave").addEventListener("click", saveTimeline);
     $("tlClose").addEventListener("click", () => { $("tlWrap").style.display = "none"; });
-    $("manualBtn").addEventListener("click", async () => { const pw = $("pw").value; if (!pw) { toast("암호를 입력하세요.", "err"); return; } toast("확인 중...", ""); const u = await applyPassword(pw); if (u) { foundPws.push(pw); showFound(pw); toast(u + "개 파일 해제됨.", "ok"); } else toast("이 암호로 열리는 파일이 없습니다.", "err"); updateButtons(); });
+    const applyManual = async () => { const pw = $("pw").value; if (!pw) { toast("암호를 입력하세요.", "err"); return; } toast("확인 중...", ""); const u = await applyPassword(pw); if (u) { foundPws.push(pw); showFound(pw); toast(u + "개 파일 해제됨.", "ok"); } else toast("이 암호로 열리는 잠긴 파일이 없습니다.", "err"); updateButtons(); };
+    $("manualBtn").addEventListener("click", applyManual);
+    $("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyManual(); } });
     $("wordsFile").addEventListener("change", async (e) => { const f = e.target.files[0]; if (!f) return; const t = await f.text(); const cur = $("words").value.trim(); $("words").value = (cur ? cur + "\n" : "") + t; toast("후보 단어 파일을 불러왔습니다.", "ok"); });
     $("wordsBtn").addEventListener("click", async () => {
       const words = hintWords();
