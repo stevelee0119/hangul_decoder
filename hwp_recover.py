@@ -92,10 +92,10 @@ def _ecb_encryptor(key):
 
 
 def _hwp_derive_key(password):
-    try:
-        pw = password.encode("latin-1")
-    except UnicodeEncodeError:
-        pw = password.encode("utf-8")
+    # junorouse 비밀번호는 UTF-8 바이트로 유도한다. 참조 구현 rhwp(MIT)·kordoc(출처
+    # volexity/hwp-extract BSD-3)이 동일하게 UTF-8 을 사용한다. ASCII(두벌식 한영타)는
+    # UTF-8==ASCII 라 무영향이고, 한글 등 >U+00FF 도 UTF-8 로 일관 처리된다.
+    pw = password.encode("utf-8")
     buf = bytearray(160)
     for i in range(len(pw)):
         if i * 2 + 1 >= 160:
@@ -1294,11 +1294,8 @@ except Exception:
 
 
 def _hwp_pw_bytes(pw):
-    """junorouse KDF 입력 바이트 (latin-1 우선, 코드포인트>255 는 UTF-8)."""
-    try:
-        return pw.encode("latin-1")
-    except UnicodeEncodeError:
-        return pw.encode("utf-8")
+    """junorouse KDF 입력 바이트 (UTF-8). _hwp_derive_key 와 반드시 동일해야 한다."""
+    return pw.encode("utf-8")
 
 
 def _juno_fast_crack(target, candidates, total, workers, progress_cb=None, stop_event=None):

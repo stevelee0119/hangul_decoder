@@ -86,5 +86,26 @@ class PurePythonScreen(unittest.TestCase):
             self.assertFalse(E.HwpTarget.verify("wrongpw99", params))
 
 
+class Utf8PasswordEncoding(unittest.TestCase):
+    """junorouse 비밀번호는 UTF-8 로 유도한다(rhwp·kordoc, 출처 volexity/hwp-extract).
+    파이썬 유도와 C 유도 입력 바이트가 일치해야 크랙↔검증이 어긋나지 않는다."""
+
+    def test_pw_bytes_is_utf8(self):
+        self.assertEqual(E._hwp_pw_bytes("a1!"), b"a1!")
+        self.assertEqual(E._hwp_pw_bytes("암호"), "암호".encode("utf-8"))
+        self.assertEqual(E._hwp_pw_bytes("café"), "café".encode("utf-8"))  # latin-1 아님
+
+    def test_non_ascii_password_recover_and_verify(self):
+        # 한글·확장문자 혼합 비밀번호로도 크랙 경로와 verify 가 일치(UTF-8 일관)
+        for pw in ("암호12!", "café9!"):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "s.hwp")
+                _make_pc_hwp(p, pw)
+                t = E.open_target(p)
+                params = t.verify_params()
+                self.assertTrue(E.HwpTarget.verify(pw, params), "정답 verify 실패: %r" % pw)
+                t.ole.close()
+
+
 if __name__ == "__main__":
     unittest.main()

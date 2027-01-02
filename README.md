@@ -42,8 +42,9 @@ pyinstaller --onefile --windowed --add-binary "native/libjuno.so:native" \
 ```
 (Linux/.so, Windows/.dll, macOS/.dylib — 각 OS에서 juno.c 를 그 OS용으로 컴파일)
 
-성능 기준(2코어): PC junorouse C가속 ~5만/초(순수파이썬의 ~80배), 모바일 DES
-~3.5만/초, HWPX는 PBKDF2 비용대로. 코어가 많을수록 더 빨라집니다.
+성능 기준: PC junorouse 는 C 가속(SHA1 키유도까지 C, AES-NI)으로 순수 파이썬 대비 수십 배,
+모바일 DES·HWPX PBKDF2 는 비용대로. 절대 처리량(/s)은 CPU·코어 수에 따라 다르며, 코어가
+많을수록 빨라집니다. (세부 측정·근거는 ALGORITHM.md §7·§13·§17.)
 
 ## 2. 웹 도구 (설치 불필요, 로컬 전용)
 
@@ -102,9 +103,11 @@ python hwp_recover.py secret.hwp --try "test1234" --timeline timeline.csv
 - 웹: junorouse를 **WebAssembly**(소프트웨어 AES-128+SHA1, `web/wasm/juno_wasm.c` → `juno.wasm`, base64 내장)로
   대량 선별하고 통과분만 JS로 확정 → 순수 JS(aes-js) 대비 약 10배. WASM 미지원 시 자동으로 JS 폴백.
 - 웹 **멀티코어(Web Worker 풀)**: 코어 수(최대 8)만큼 워커가 WASM 선별+확정을 병렬 수행하고
-  정답만 메인에 반환 → 코어 수에 거의 비례해 가속(2코어 실측 1.84×, 효율 ~92%). Worker 미지원·실패 시 단일스레드 폴백.
-- 공통 선별 최적화: 1-bit CFB 필터가 복호화 첫 바이트만 쓰므로, 첫 블록으로 대다수를 조기 탈락시키고
-  통과분만 전체 복호 → C(AES-NI) 약 72k/s.
+  정답만 메인에 반환 → 코어 수에 거의 비례한 가속이 기대됩니다(아키텍처상 기대치이며, 개발
+  샌드박스에서는 Worker 제약으로 처리량 수치는 측정하지 못하고 정확성만 검증 — ALGORITHM.md §14).
+  Worker 미지원·실패 시 단일스레드 폴백.
+- 공통 선별 최적화: 1-bit CFB 필터가 복호화 첫 바이트만 쓰므로, 첫 블록으로 대다수(약 47%가 통과)를
+  조기 탈락시키고 통과분만 전체 복호. 절대 처리량은 CPU 의존(ALGORITHM.md §7·§13·§17).
 
 **한글+숫자+특수 혼합(자리 순서 3종)**: 한글(≤3자 기준) + 숫자 1~4개 + 특수문자 1~2개를,
 세 요소의 자리 순서 세 가지로 조합해 탐색합니다 — 우선순위대로
