@@ -53,7 +53,7 @@ SHA-256 이다. 표준 ODF(압축 데이터 기준)와 달라, hashcat 모드 18
 ### 2.1 키 유도
 
 ```
-pw = password(latin-1 바이트)                 # 코드포인트>255 는 UTF-8 폴백
+pw = password.encode("utf-8")                 # 참조 구현(rhwp·kordoc, 출처 volexity/hwp-extract)과 동일
 buf[160] 을 0 으로 초기화
 for i in range(len(pw)):
     prev        = pw[i-1] if i>0 else 0xEC
@@ -170,8 +170,9 @@ DocInfo payload 의 앞부분(정렬된 128~256바이트)을 해당 방식으로
          → 전체 DocInfo 레코드 워크로 끝까지 깨끗이 소비(pos==len, cnt>=2)
 ```
 
-- 1단계 통과율은 약 23%(btype 1/4 × hlit 30/32). 통과분은 2·3단계에서 inflate
-  실패로 즉시 탈락하므로, 전체 처리량은 선별 속도에 지배된다.
+- 1단계 통과율은 약 47%이다(BTYPE 0/1/2 를 모두 허용하도록 교정한 뒤 실측 — §13·§14
+  의 "생존자 약 47%" 와 일치. 과거 문서의 23% 는 BTYPE 1 만 세던 값). 통과분은 2·3단계
+  에서 inflate 실패로 즉시 탈락하므로, 전체 처리량은 선별+생존자 복호 속도에 지배된다.
 - 레코드 헤더(32비트 LE): `tag=h&0x3FF, level=(h>>10)&0x3FF, size=(h>>20)&0xFFF`
   (size==0xFFF 면 다음 4바이트가 확장 크기).
 
@@ -314,10 +315,13 @@ tag=0x15b)를 통과시켜 **오탐**을 냈다. 현재는 (a) 첫 레코드 tag
 - `count_words`/`count_ko_dict` 모수는 진행률(ETA) 표시용 근사이며 실제 탐색엔 영향 없음.
 - 자동모드 후반 `gen_brute` 단계 간 일부 중복(ld 가 d·l 재검사). 대부분 그 전에 발견돼
   실질 영향은 작음.
-- junorouse 비-ASCII 비밀번호는 UTF-8 로 처리(Windows 한컴은 UTF-16LE 가능성). 두벌식
+- junorouse 비-ASCII 비밀번호는 UTF-8 로 처리한다(파이썬·C 경로 공통). 참조 구현 rhwp(MIT)·
+  kordoc(출처 volexity/hwp-extract BSD-3)이 모두 UTF-8 을 사용하는 것이 근거다. 과거의
+  latin-1 우선 방식은 코드포인트 128~255 에서 참조와 어긋났다(ASCII·한글은 무영향). 두벌식
   한영타(ASCII) 및 모바일(UTF-16LE 확정)에는 영향 없음.
-- HWPX 매니페스트 URI(알고리즘/체크섬) 하드코딩 — 한컴 저장본 외 외부 ODF 호환 저장본은
-  미대응 가능.
+- HWPX 매니페스트는 ODF 네임스페이스(`manifest:`) 요소를 동적 파싱하며 알고리즘/체크섬
+  URI 를 하드코딩하지 않는다. (속성을 접두사로 한정하는 외부 ODF 저장본 대응 여부는 실파일
+  검증 전까지 단정하지 않는다.)
 
 ---
 
@@ -350,8 +354,9 @@ tag=0x15b)를 통과시켜 **오탐**을 냈다. 현재는 (a) 첫 레코드 tag
 ### 아직 반영하지 않은 개선 제안(규모 큼 — 사용자 우선순위 대기)
 - 속도: 선별 조기종료(out[0]는 AES 8회면 확정 → 탈락 후보 128→8회), CFB `reg` 키무관 사전계산,
   웹 Web Worker 멀티코어, WASM T-table/SIMD AES.
-- 커버리지: 문서 파일명·`\x05HwpSummaryInformation`(작성자·연도)에서 자동 힌트 추출,
-  junorouse 비-ASCII UTF-16LE/CP949 듀얼 KDF, OLE DIFAT(>6.8MB), HWPX 외부 ODF 매니페스트 동적 파싱.
+- 커버리지: (완료) 문서 파일명·`\x05HwpSummaryInformation` 자동 힌트 추출, OLE DIFAT(>6.8MB),
+  HWPX ODF 네임스페이스 동적 파싱. junorouse 비-ASCII 는 UTF-16LE/CP949 듀얼 KDF 가 아니라
+  UTF-8 단일로 확정(참조 구현 근거, §12). 남은 것: HWPX 속성 네임스페이스 한정 저장본 실파일 검증.
 
 ---
 
@@ -460,3 +465,43 @@ SummaryInformation 에서 제목/작성자/연도까지 추가 추출 확인(고
   확인하지 못했다.
 - 모든 시각은 작성한 컴퓨터의 시계를 따른다. 시계 조작이나 요약정보 편집은 이 보고서만으로 가려낼 수 없다.
 - 양식 개체·책갈피 등의 번호, 스트림 슬랙 영역, 그림 파일의 Exif, HWPX 는 다루지 않는다.
+
+---
+
+## 17. 키유도 C 이전·선별·암호 스택 판단 (2027-01)
+
+**① junorouse SHA1 키유도를 네이티브 C 로 이전 (`juno_scan_pw`)**
+기존 `juno_scan` 은 후보마다 파이썬이 SHA1 키유도(160바이트 버퍼 구성·0 필터·SHA1)를 직렬로
+수행하고, C(AES-NI)는 CFB 선별만 했다. 실측상 C 경로 벽시계의 대부분이 이 직렬 키유도에서
+소모된다. `native/juno.c` 에 SHA1+KDF 를 내장한 `juno_scan_pw(pw, off[], n, ct, ...)` 를 추가해
+키유도를 C(스레드별 GIL 해제)에서 수행한다.
+- 측정(이 환경): 단일스레드 동일 후보셋에서 파이썬 키유도+`juno_scan` ≈ 20만/s →
+  `juno_scan_pw` ≈ 77만/s (**약 3.9×**). 멀티스레드에선 키유도까지 병렬화된다.
+- 절대 처리량(/s)은 CPU 의존적이라 환경마다 다르다. 위 수치는 이 컨테이너(2코어) 기준의 예시이며,
+  §7 표(72k)·§13(87k) 은 서로 다른 리비전·장비의 과거 측정값이다. 이 개선은 그 상한을 더 끌어올린다.
+- C KDF 는 WASM(`juno_wasm.c`)·파이썬 `_hwp_derive_key` 와 바이트 단위로 일치한다(회귀 테스트로 고정).
+- 구 라이브러리(`juno_scan_pw` 미노출)에서는 기존 키 기반 경로로 자동 폴백한다.
+
+**② 순수 파이썬 경로의 블록0 선별 (`_juno_screen_fail`)**
+libjuno 없이 도는 CLI/GUI 의 `verify` 에, C/WASM 에만 있던 첫 블록 deflate 헤더 선별을 적용했다.
+첫 블록만 복호해 BTYPE 0/1/2 로 조기 탈락시키므로 탈락 후보의 복호를 1/8 블록으로 줄인다
+(거짓음성 0 으로 검증). 정답은 탈락시키지 않는다.
+
+**③ 비밀번호 인코딩 = UTF-8 단일** — §12 참조. 참조 구현(rhwp·kordoc, 출처 volexity/hwp-extract)
+근거로 파이썬·C 를 UTF-8 로 통일했다. 과거 후보였던 UTF-16LE/CP949 듀얼 KDF 는 근거가 없어 채택하지 않는다.
+
+**④ 웹 암호 스택을 WebCrypto 로 바꾸지 않은 이유 (냉정한 판단)**
+- HWPX 의 PBKDF2(고비용)는 이미 `crypto.subtle.deriveBits` 로 수행한다. 남은 AES-256-CBC 는
+  **NoPadding** 인데 WebCrypto 의 `AES-CBC` 는 PKCS#7 패딩을 강제하므로 그대로 쓸 수 없다 → aes-js 유지가 옳다.
+- junorouse 대량 크랙은 WASM(소프트웨어 AES)이 담당한다. WebCrypto 는 호출마다 Promise 를 반환하는
+  비동기라, 후보별 동기 핫루프에 끼우면 오히려 느려진다 → 핫루프는 WASM 유지가 옳다.
+- 모바일 DES 는 WebCrypto 에 대응 알고리즘이 없어 CryptoJS 유지가 불가피하다.
+- 결론: 현재 스택(WebCrypto PBKDF2 + aes-js CBC/ECB + WASM 핫루프 + CryptoJS DES/SHA1)은
+  "낡아서"가 아니라 각 제약(NoPadding·비동기·DES 부재)에 따른 합리적 선택이다. 교체는 기능·성능을 해친다.
+
+**⑤ 검증 오라클의 성격 (한계 명시)**
+- HWPX 는 **암호학적**으로 검증된다: 복호·inflate 결과 앞 1024바이트의 SHA-256 이 매니페스트의
+  `checksum` 과 일치해야 한다(ODF 규격). 거짓양성은 사실상 없다.
+- .hwp(junorouse·모바일)는 포맷에 MAC/체크섬이 없어 **휴리스틱**(레코드 워크: 첫 태그 0x10/level0,
+  pos==len, cnt>=2)으로 판정한다. 포맷의 본질적 한계이며, 과도하게 조이면 정답을 탈락시킬 위험이 커
+  현 기준을 유지한다. 드문 거짓양성은 사용자가 복호 결과로 최종 확인한다.

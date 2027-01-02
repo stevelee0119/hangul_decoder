@@ -144,3 +144,72 @@ int juno_scan(const uint8_t *keys, int n, const uint8_t *ct, int ct_len,
     }
     return pass;
 }
+
+/* ---------------- SHA1 + junorouse KDF (키유도까지 C 에서 수행) ----------------
+ * 기존 juno_scan 은 파이썬이 후보마다 SHA1 키유도(160바이트 버퍼 구성·필터·SHA1)를
+ * 직렬로 해야 해서, C 엔진(AES-NI) 용량의 대부분이 거기서 낭비됐다(실측: C경로 벽시계의 85%).
+ * juno_scan_pw 는 비밀번호 바이트를 받아 KDF 까지 C 에서(스레드별 GIL 해제) 처리한다.
+ * SHA1/KDF 는 web/wasm/juno_wasm.c 와 동일 구현이며 파이썬 _hwp_derive_key 와 바이트 일치. */
+static unsigned int rol32(unsigned int v, int n) { return (v << n) | (v >> (32 - n)); }
+
+static void sha1_digest(const uint8_t *msg, int len, uint8_t out[20]) {
+    unsigned int h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    uint8_t buf[256];                 /* KDF 입력은 최대 160바이트 → 고정 버퍼로 충분 */
+    int n = len;
+    for (int i = 0; i < n; i++) buf[i] = msg[i];
+    buf[n++] = 0x80;
+    while (n % 64 != 56) buf[n++] = 0;
+    unsigned long long bits = (unsigned long long)len * 8;
+    for (int i = 0; i < 8; i++) buf[n++] = (uint8_t)(bits >> (56 - 8 * i));
+    for (int off = 0; off < n; off += 64) {
+        unsigned int w[80];
+        for (int i = 0; i < 16; i++)
+            w[i] = (buf[off + 4 * i] << 24) | (buf[off + 4 * i + 1] << 16) | (buf[off + 4 * i + 2] << 8) | buf[off + 4 * i + 3];
+        for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        unsigned int a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; i++) {
+            unsigned int f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            unsigned int t = rol32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rol32(b, 30); b = a; a = t;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    unsigned int hh[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; i++) { out[4*i]=(uint8_t)(hh[i]>>24); out[4*i+1]=(uint8_t)(hh[i]>>16); out[4*i+2]=(uint8_t)(hh[i]>>8); out[4*i+3]=(uint8_t)hh[i]; }
+}
+
+static void derive_key(const uint8_t *pw, int pwlen, uint8_t key[16]) {
+    uint8_t buf[160];
+    memset(buf, 0, 160);
+    for (int i = 0; i < pwlen; i++) {
+        if (i * 2 + 1 >= 160) break;
+        uint8_t prev = i ? pw[i - 1] : 0xEC;
+        buf[i * 2] = (uint8_t)(((2 * prev) | (prev >> 7)) & 0xff);
+        buf[i * 2 + 1] = pw[i];
+    }
+    uint8_t filt[160]; int fn = 0;
+    for (int i = 0; i < 160; i++) if (buf[i] != 0) filt[fn++] = buf[i];
+    uint8_t dig[20];
+    sha1_digest(filt, fn, dig);
+    for (int i = 0; i < 16; i++) key[i] = dig[i];
+}
+
+/* 비밀번호 기반 대량 스캔(KDF 포함).
+ * pw: 후보 바이트 연결, off[n+1]: 각 후보 시작 오프셋(절대), ct: ct_len(16배수),
+ * dec_out: n*ct_len, flags: n. 반환: 통과 개수. off 는 [0..n] 를 읽으므로 호출자는 n+1 개를 줘야 한다. */
+int juno_scan_pw(const uint8_t *pw, const int *off, int n, const uint8_t *ct, int ct_len,
+                 uint8_t *dec_out, uint8_t *flags) {
+    int pass = 0;
+    for (int i = 0; i < n; i++) {
+        uint8_t key[16];
+        derive_key(pw + off[i], off[i + 1] - off[i], key);
+        int ok = juno_cfb_screen(key, ct, dec_out + (size_t)i * ct_len, ct_len);
+        flags[i] = (uint8_t)ok;
+        pass += ok;
+    }
+    return pass;
+}
